@@ -1,9 +1,13 @@
 /*
- * store.js — localStorage + Supabase 하이브리드 저장소
+ * store.js — IndexedDB + Supabase 하이브리드 저장소
  * 간석로1545 관리자 시스템 v1.17.2
- * localStorage에 캐싱 + Supabase에 실시간 동기화
+ * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.22.0'
+const APP_VERSION = 'v1.23.0'
+
+const IDB_DB_NAME = 'kanseokro1545_db'
+const IDB_STORE_NAME = 'app_data'
+const IDB_VERSION = 1
 
 const Store = {
   version: APP_VERSION,
@@ -11,6 +15,48 @@ const Store = {
   _key: 'kanseokro1545_data',
   _delKey: 'kanseokro1545_deleted_ids',
   _idCounter: Date.now(),
+  _db: null,
+
+  // ===== IndexedDB Helpers =====
+  _openDB() {
+    if (this._db) return Promise.resolve(this._db)
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(IDB_DB_NAME, IDB_VERSION)
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result
+        if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+          db.createObjectStore(IDB_STORE_NAME)
+        }
+      }
+      req.onsuccess = (e) => {
+        this._db = e.target.result
+        resolve(this._db)
+      }
+      req.onerror = (e) => reject(e.target.error)
+    })
+  },
+
+  async _idbGet(key) {
+    const db = await this._openDB()
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_NAME, 'readonly')
+      const store = tx.objectStore(IDB_STORE_NAME)
+      const req = store.get(key)
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = (e) => reject(e.target.error)
+    })
+  },
+
+  async _idbSet(key, value) {
+    const db = await this._openDB()
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
+      const store = tx.objectStore(IDB_STORE_NAME)
+      const req = store.put(value, key)
+      req.onsuccess = () => resolve()
+      req.onerror = (e) => reject(e.target.error)
+    })
+  },
 
   _getDeletedIds() {
     try { return JSON.parse(localStorage.getItem(this._delKey) || '{}') } catch { return {} }
@@ -86,11 +132,35 @@ const Store = {
   },
 
   async init() {
-    const raw = localStorage.getItem(this._key)
-    if (raw) {
-      try { this._data = JSON.parse(raw) } catch (e) { this._reset() }
-    } else {
-      this._reset()
+    // IndexedDB에서 데이터 로드 시도
+    try {
+      const idbData = await this._idbGet(this._key)
+      if (idbData) {
+        this._data = idbData
+      } else {
+        // IndexedDB에 없으면 localStorage에서 마이그레이션
+        const raw = localStorage.getItem(this._key)
+        if (raw) {
+          try {
+            this._data = JSON.parse(raw)
+            // IndexedDB로 마이그레이션 후 localStorage 삭제
+            await this._idbSet(this._key, this._data)
+            localStorage.removeItem(this._key)
+          } catch (e) {
+            this._reset()
+          }
+        } else {
+          this._reset()
+        }
+      }
+    } catch (e) {
+      // IndexedDB 오류 시 localStorage 폴백
+      const raw = localStorage.getItem(this._key)
+      if (raw) {
+        try { this._data = JSON.parse(raw) } catch (e2) { this._reset() }
+      } else {
+        this._reset()
+      }
     }
     this._ensureArrays()
     this._fixDuplicateIds()
@@ -211,13 +281,22 @@ const Store = {
       passwordResetRequests: [],
       documents: [],
     }
-    this.save()
+    // save() 호출하지 않음 (init()에서 호출)
   },
 
-  /** localStorage 저장 + Supabase 동기화 */
+  /** IndexedDB 저장 + Supabase 동기화 */
   save() {
     this._invalidateUnitMap()
-    localStorage.setItem(this._key, JSON.stringify(this._data))
+    // IndexedDB에 비동기로 저장 (백그라운드)
+    this._idbSet(this._key, this._data).catch(e => {
+      console.warn('IndexedDB save failed:', e)
+    })
+    // 동기적 localStorage 폴백 유지 (하위 호환성 + 즉시 로드용)
+    try {
+      localStorage.setItem(this._key, JSON.stringify(this._data))
+    } catch (le) {
+      // localStorage 실패는 무시 (IndexedDB가 주 저장소)
+    }
     this._sbSaveAll()
   },
 
