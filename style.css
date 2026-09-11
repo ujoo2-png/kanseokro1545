@@ -147,6 +147,9 @@ tr:hover { background: #fafbfc; }
 .badge-unpaid { background: #fce8e6; color: #c5221f; }
 .badge-pending { background: #fef7e0; color: #b06000; }
 .badge-danger { background: #c5221f; color: #fff; }
+/* 답변 대기 중 민원/문의 행 표시 */
+tbody tr.row-pending { background: #fde7e9; }
+tbody tr.row-pending:hover { background: #fbd4d8; }
 
 /* Tabs */
 .tabs { display: flex; gap: 0; margin-bottom: 0; background: #fff; border-radius: 8px 8px 0 0; box-shadow: 0 1px 3px rgba(0,0,0,0.06); overflow: hidden; }

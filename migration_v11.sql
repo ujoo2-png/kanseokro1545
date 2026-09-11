@@ -20,8 +20,11 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS item TEXT DEFAULT '기타';
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS memo TEXT;
 
 -- 4) 자료실 테이블 (관리자·매니저 접근)
+-- 주의: 앱은 id를 Date.now() 값(~1.7e12)으로 생성한다. SERIAL(int4)이면
+-- 'value out of range for type integer'(22003)로 Supabase 동기화가 400으로 실패한다.
+-- 반드시 BIGINT여야 하며, 다른 테이블(migration_v7.sql)과 동일한 anon 정책이 필요하다.
 CREATE TABLE IF NOT EXISTS documents (
-  id SERIAL PRIMARY KEY,
+  id BIGINT PRIMARY KEY,
   title TEXT NOT NULL,
   category TEXT,
   description TEXT,
@@ -30,3 +33,12 @@ CREATE TABLE IF NOT EXISTS documents (
   file_data TEXT,
   created_at DATE
 );
+
+-- 기존에 int4(SERIAL)로 만들어진 테이블이면 BIGINT로 폭을 넓힌다 (재실행 가능, no-op)
+ALTER TABLE documents ALTER COLUMN id TYPE bigint;
+
+-- anon 접근 정책 (다른 테이블과 동일 패턴; 누락 시 42501로 Sync 실패)
+ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS anon_all_documents ON documents;
+CREATE POLICY anon_all_documents ON documents
+  FOR ALL USING (true) WITH CHECK (true);

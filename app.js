@@ -1279,14 +1279,14 @@ function renderInquiries() {
     tbody.innerHTML = '<tr><td colspan="7">민원/문의가 없습니다.</td></tr>'
     return
   }
-  tbody.innerHTML = list.sort((a, b) => b.createdAt?.localeCompare(a.createdAt)).map(n => `
-    <tr>
-      ${_ck(n.id)}
-      <td><a href="#" onclick="showInquiryDetail(${n.id});return false" style="color:#2d5427;text-decoration:none">${esc(n.title)} ${n.answerFileData ? '<span style="color:#888;font-size:11px">📎</span>' : ''}</a></td>
+  tbody.innerHTML = list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map((n, i) => `
+    <tr${n.reply ? '' : ' class="row-pending"'}>
+      <td>${i + 1}</td>
+      <td><span class="badge ${n.reply ? 'badge-paid' : 'badge-pending'}">${n.reply ? '답변완료' : '대기중'}</span></td>
+      <td>${n.createdAt || ''}</td>
       <td>${esc(n.unitName || '')}</td>
       <td>${esc(n.userName || '')}</td>
-      <td>${n.createdAt || ''}</td>
-      <td><span class="badge ${n.reply ? 'badge-paid' : 'badge-pending'}">${n.reply ? '답변완료' : '대기중'}</span></td>
+      <td><a href="#" onclick="showInquiryDetail(${n.id});return false" style="color:#2d5427;text-decoration:none">${esc(n.title)} ${n.answerFileData ? '<span style="color:#888;font-size:11px">📎</span>' : ''}</a></td>
       <td>
         <button class="btn btn-primary" onclick="showInquiryDetail(${n.id})" style="padding:4px 8px;font-size:12px">${n.reply ? '답변보기/수정' : '답변'}</button>
         <button class="btn btn-secondary" onclick="deleteInquiry(${n.id})" style="padding:4px 8px;font-size:12px">삭제</button>
@@ -2371,7 +2371,8 @@ function saveModal() {
       if (!name) return alert('이름을 입력하세요.')
       if (!isEdit) {
         if (!pw || pw.length < 4) return alert('비밀번호는 4자리 이상 입력하세요.')
-        if (Store.getUsers().find(u => u.username === username)) return alert('이미 사용 중인 아이디입니다.')
+        const uname = String(username || '').trim().toLowerCase()
+        if (Store.getUsers().find(u => String(u.username || '').trim().toLowerCase() === uname)) return alert('이미 사용 중인 아이디입니다.')
         Store.addUser({
           username, password: btoa(pw), name, email, phone, role, unitId,
           status: 'active',
@@ -3813,7 +3814,7 @@ function renderDocuments() {
   let list = Store.getDocuments()
   if (query) list = list.filter(d => (d.title || '').toLowerCase().includes(query) || (d.category || '').toLowerCase().includes(query))
   if (!list.length) { tbody.innerHTML = '<tr><td colspan="6">등록된 자료가 없습니다.</td></tr>'; return }
-  tbody.innerHTML = list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).map(d => `
+  tbody.innerHTML = list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(d => `
     <tr>
       ${_ck(d.id)}
       <td><a href="#" onclick="showDocumentDetail(${d.id});return false" style="color:#2d5427;text-decoration:none">${esc(d.title)}</a></td>

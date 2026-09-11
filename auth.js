@@ -82,13 +82,14 @@ function hashPw(pw) { return btoa(pw) }
 
 async function register(data) {
   const users = Store.getUsers()
-  const localDup = users.find(u => u.username === data.username)
+  const uname = String(data.username || '').trim().toLowerCase()
+  const localDup = users.find(u => String(u.username || '').trim().toLowerCase() === uname)
   if (localDup) {
     // 로컬에 있지만 Supabase에 없는 경우 = 삭제된 계정 → 통과
     try {
       const sb = getSupabase()
       if (sb) {
-        const { data: dup } = await sb.from('users').select('id').eq('username', data.username)
+        const { data: dup } = await sb.from('users').select('id').ilike('username', String(data.username || '').trim())
         if (dup && dup.length > 0) return { error: '이미 사용 중인 아이디입니다.' }
       } else return { error: '이미 사용 중인 아이디입니다.' }
     } catch (e) { return { error: '이미 사용 중인 아이디입니다.' } }
@@ -117,11 +118,15 @@ async function register(data) {
 }
 
 function checkUsername(username) {
-  return !Store.getUsers().find(u => u.username === username)
+  const uname = String(username || '').trim().toLowerCase()
+  return !Store.getUsers().find(u => String(u.username || '').trim().toLowerCase() === uname)
 }
 
 async function login(username, password) {
-  const user = Store.findUserByUsername(username)
+  const uname = String(username || '').trim()
+  const unameLower = uname.toLowerCase()
+  let user = Store.findUserByUsername(uname)
+  if (!user) user = (Store.getUsers() || []).find(u => String(u.username || '').trim().toLowerCase() === unameLower)
   if (!user) return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
   if (user.password !== hashPw(password)) return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
   // 보안: 승인 여부와 관계없이 동일한 오류 메시지 반환 (계정 존재 노출 방지)
