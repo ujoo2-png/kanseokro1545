@@ -8,14 +8,39 @@ const APP_VERSION = 'v1.24.0'
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
 const IDB_VERSION = 1
+const USER_SAFE_FIELDS = 'id,username,name,email,phone,role,unit_id,status,created_at,auth_id,must_change_password,last_password_change,updated_at,security_question'
 
 const Store = {
   version: APP_VERSION,
   _data: null,
   _key: 'kanseokro1545_data',
   _delKey: 'kanseokro1545_deleted_ids',
-  _idCounter: Date.now(),
+  _idCounter: 0,
+  _idSalt: Math.floor(Math.random() * 1000000),
   _db: null,
+  _lastSnapshot: null,
+
+  _stampUpdatedAt() {
+    const prev = this._lastSnapshot || {}
+    const now = new Date().toISOString()
+    const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
+    const plain = obj => {
+      if (!obj || typeof obj !== 'object') return obj
+      const { updatedAt, ...rest } = obj
+      return rest
+    }
+    for (const t of tables) {
+      const prevArr = prev[t] || []
+      for (const item of (this._data[t] || [])) {
+        if (!item || typeof item !== 'object') continue
+        const before = prevArr.find(x => x && x.id === item.id)
+        if (!before || JSON.stringify(plain(item)) !== JSON.stringify(plain(before))) item.updatedAt = now
+      }
+    }
+    const snap = {}
+    for (const t of tables) snap[t] = (this._data[t] || []).map(plain)
+    this._lastSnapshot = snap
+  },
 
   // ===== IndexedDB Helpers =====
   _openDB() {
@@ -67,13 +92,16 @@ const Store = {
   _addDeletedId(table, id) {
     const map = this._getDeletedIds()
     if (!map[table]) map[table] = []
-    if (!map[table].includes(id)) map[table].push(id)
-    this._saveDeletedIds(map)
+    if (!map[table].includes(id)) {
+      map[table].push(id)
+      this._saveDeletedIds(map)
+    }
+    this._logDeletedId(table, id)
   },
 
   _nextId() {
     this._idCounter++
-    return this._idCounter
+    return Date.now() * 1000000 + this._idSalt + this._idCounter
   },
 
   _sbTable(name) {
@@ -131,61 +159,68 @@ const Store = {
     try { await sb.from(this._sbTable(table)).delete().eq('id', id) } catch (e) { console.warn('Supabase delete error:', table, e) }
   },
 
-  async init() {
-    // IndexedDB에서 데이터 로드 시도
-    try {
-      const idbData = await this._idbGet(this._key)
-      if (idbData) {
-        this._data = idbData
-      } else {
-        // IndexedDB에 없으면 localStorage에서 마이그레이션
-        const raw = localStorage.getItem(this._key)
-        if (raw) {
-          try {
-            this._data = JSON.parse(raw)
-            // IndexedDB로 마이그레이션 후 localStorage 삭제
-            await this._idbSet(this._key, this._data)
-            localStorage.removeItem(this._key)
-          } catch (e) {
-            this._reset()
-          }
-        } else {
-          this._reset()
-        }
-      }
-    } catch (e) {
-      // IndexedDB 오류 시 localStorage 폴백
-      const raw = localStorage.getItem(this._key)
-      if (raw) {
-        try { this._data = JSON.parse(raw) } catch (e2) { this._reset() }
-      } else {
-        this._reset()
-      }
+  _resetData() {
+    return {
+      users: [], buildings: [], units: [], contracts: [], meters: [], bills: [], payments: [],
+      prepaids: [], depositDeductions: [], notices: [], inquiries: [], maintenanceCategories: [],
+      maintenanceRecords: [], notifications: [], passwordResetRequests: [], documents: [],
     }
-    this._ensureArrays()
-    this._fixDuplicateIds()
-    this._migrateMeterDates()
-    this.save()
-    await this._loadFromSupabase()
-    await this._syncLocalUsers()
-    return this._data
   },
 
-  /** 기존 로컬 사용자 중 Supabase에 없는 계정을 한 번 동기화 */
-  async _syncLocalUsers() {
-    if (localStorage.getItem('kanseokro1545_users_synced')) return
+  async _readLocalData() {
+    try {
+      const idbData = await this._idbGet(this._key)
+      if (idbData) return idbData
+    } catch (e) { /* ignore */ }
+    try {
+      const raw = localStorage.getItem(this._key)
+      if (raw) return JSON.parse(raw)
+    } catch (e) { /* ignore */ }
+    return this._resetData()
+  },
+
+  async _loadTombstones() {
     const sb = getSupabase()
     if (!sb) return
-    const users = this.getUsers()
-    for (const u of users) {
-      try {
-        const { data } = await sb.from('users').select('id').eq('id', u.id)
-        if (!data || data.length === 0) {
-          await this._sbSync('users', u)
-        }
-      } catch (e) { /* skip */ }
+    try {
+      const { data } = await sb.from('deleted_ids').select('table_name,record_id')
+      if (!data) return
+      const map = this._getDeletedIds()
+      for (const row of data) {
+        if (!map[row.table_name]) map[row.table_name] = []
+        if (!map[row.table_name].includes(row.record_id)) map[row.table_name].push(row.record_id)
+      }
+      this._saveDeletedIds(map)
+    } catch (e) { /* 테이블 미적용 시 무시 */ }
+  },
+
+  async _logDeletedId(table, id) {
+    const sb = getSupabase()
+    if (!sb) return
+    try { await sb.from('deleted_ids').upsert({ table_name: table, record_id: id }) } catch (e) { /* ignore */ }
+  },
+
+  async _migratePasswords() {
+    for (const u of (this._data.users || [])) {
+      if (u.password && !u.passwordHash) {
+        try { u.passwordHash = await hashPw(atob(u.password)) } catch (e) { continue }
+        u.password = null
+      }
     }
-    localStorage.setItem('kanseokro1545_users_synced', '1')
+  },
+
+  async init() {
+    const local = await this._readLocalData()
+    this._data = this._resetData()
+    await this._loadTombstones()
+    await this._loadFromSupabase(local)
+    this._ensureArrays()
+    this._dedupeById()
+    await this._migratePasswords()
+    this._dedupeUsers()
+    this._migrateMeterDates()
+    this.save()
+    return this._data
   },
 
   _ensureArrays() {
@@ -193,57 +228,82 @@ const Store = {
     for (const t of tables) if (!this._data[t]) this._data[t] = []
   },
 
-  async _loadFromSupabase() {
+  async _loadFromSupabase(local) {
     const sb = getSupabase()
-    if (!sb) return
     const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     const deletedIds = this._getDeletedIds()
     for (const table of tables) {
-      try {
-        const { data } = await sb.from(this._sbTable(table)).select('*')
-        if (data) {
-          const remote = this._toCamel(data)
-          const local = this._data[table] || []
-          const merged = [...local]
-          const skip = deletedIds[table] || []
-          for (const r of remote) {
-            if (skip.includes(r.id)) continue
-            const idx = merged.findIndex(x => x.id === r.id)
-            if (idx > -1) merged[idx] = { ...r, ...merged[idx] }
-            else merged.push(r)
+      let remote = null
+      if (sb) {
+        try {
+          const fields = table === 'users' ? USER_SAFE_FIELDS : '*'
+          const { data } = await sb.from(this._sbTable(table)).select(fields)
+          if (data) remote = this._toCamel(data)
+        } catch (e) { console.warn('Supabase load error:', table, e) }
+      }
+      const skip = deletedIds[table] || []
+      const merged = remote ? remote.filter(r => !skip.includes(r.id)) : []
+      const localRows = local && local[table] ? local[table] : []
+      for (const l of localRows) {
+        if (skip.includes(l.id)) continue
+        const idx = merged.findIndex(x => x.id === l.id)
+        if (idx > -1) {
+          const r = merged[idx]
+          const combined = { ...r }
+          for (const [k, v] of Object.entries(l)) {
+            if (r[k] === undefined || r[k] === null || r[k] === '') combined[k] = v
           }
-          this._data[table] = merged.filter(x => !skip.includes(x.id))
-        }
-      } catch (e) { console.warn('Supabase load error:', table, e) }
+          merged[idx] = combined
+        } else merged.push(l)
+      }
+      this._data[table] = merged
     }
-    this.save()
   },
 
-  /** 중복 ID를 가진 모든 데이터에 새 ID 부여 + 참조(payments.billId) 업데이트 */
-  _fixDuplicateIds() {
-    const keys = ['bills', 'payments', 'units', 'buildings', 'contracts', 'meters', 'notices', 'prepaids', 'depositDeductions', 'users', 'inquiries', 'maintenanceCategories', 'maintenanceRecords', 'notifications', 'documents']
-    const renamed = []
+  /** 같은 ID 행은 필드 단위로 합침 (새 ID를 만들지 않음) */
+  _dedupeById() {
+    const keys = ['bills','payments','units','buildings','contracts','meters','notices','prepaids','depositDeductions','users','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     for (const key of keys) {
       const arr = this._data[key]
       if (!arr) continue
-      const seen = new Set()
-      this._data[key] = arr.map(item => {
-        if (seen.has(item.id)) {
-          const newId = this._nextId()
-          renamed.push({ oldId: item.id, newId, unitId: item.unitId })
-          return { ...item, id: newId }
-        }
-        seen.add(item.id)
-        return item
-      })
-    }
-    for (const r of renamed) {
-      for (const p of (this._data.payments || [])) {
-        if (p.billId === r.oldId && p.unitId === r.unitId) {
-          p.billId = r.newId
+      const byId = new Map()
+      for (const item of arr) {
+        if (!byId.has(item.id)) { byId.set(item.id, { ...item }); continue }
+        const target = byId.get(item.id)
+        for (const [k, v] of Object.entries(item)) {
+          if (target[k] === undefined || target[k] === null || target[k] === '') target[k] = v
         }
       }
+      this._data[key] = [...byId.values()]
     }
+  },
+
+  /** 같은 아이디 계정을 하나로 합침 (기기별로 생긴 중복 로그인 장애 방지) */
+  _dedupeUsers() {
+    const users = this._data.users || []
+    const groups = new Map()
+    for (const u of users) {
+      const key = String(u.username || '').trim().toLowerCase() || String(u.id)
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(u)
+    }
+    const kept = []
+    for (const group of groups.values()) {
+      group.sort((a, b) => {
+        const aa = a.status === 'active' ? 0 : 1
+        const bb = b.status === 'active' ? 0 : 1
+        return aa - bb || Number(a.id) - Number(b.id)
+      })
+      const primary = { ...group[0] }
+      for (const dup of group.slice(1)) {
+        for (const [k, v] of Object.entries(dup)) {
+          if (primary[k] === undefined || primary[k] === null || primary[k] === '') primary[k] = v
+        }
+        if (Number(dup.id) > 0) this._sbDelete('users', dup.id)
+      }
+      kept.push(primary)
+    }
+    this._data.users = kept
   },
 
   /** 검침 날짜가 number면 문자열(yyyy-mm-dd)로 변환 (엑셀 serial number 방어) */
@@ -287,6 +347,7 @@ const Store = {
   /** IndexedDB 저장 + Supabase 동기화 */
   save() {
     this._invalidateUnitMap()
+    this._stampUpdatedAt()
     // IndexedDB에 비동기로 저장 (백그라운드)
     this._idbSet(this._key, this._data).catch(e => {
       console.warn('IndexedDB save failed:', e)
@@ -364,7 +425,7 @@ const Store = {
     return request
   },
   /** 비밀번호 초기화 요청 승인 (임시 비밀번호 반환) */
-  approvePasswordResetRequest(id) {
+  async approvePasswordResetRequest(id) {
     const req = (this._data.passwordResetRequests || []).find(r => r.id === id)
     if (!req || req.status !== 'pending') return null
     const tempPw = 'pw' + Math.random().toString(36).slice(-8)
@@ -373,7 +434,7 @@ const Store = {
     req.resolvedAt = new Date().toISOString()
     const user = this.findUserByUsername(req.username)
     if (user) {
-      this.updateUser(user.id, { password: btoa(tempPw), mustChangePassword: true })
+      this.updateUser(user.id, { passwordHash: await hashPw(tempPw), password: null, mustChangePassword: true })
     }
     this.save()
     return tempPw
@@ -388,11 +449,11 @@ const Store = {
     return true
   },
   /** 비밀번호 변경 */
-  changePassword(userId, currentPw, newPw) {
+  async changePassword(userId, currentPw, newPw) {
     const user = (this._data.users || []).find(u => u.id === userId)
     if (!user) return { error: '사용자를 찾을 수 없습니다.' }
-    if (user.password !== btoa(currentPw)) return { error: '현재 비밀번호가 일치하지 않습니다.' }
-    this.updateUser(userId, { password: btoa(newPw), mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
+    if (!await verifyPw(currentPw, user.passwordHash || user.password)) return { error: '현재 비밀번호가 일치하지 않습니다.' }
+    this.updateUser(userId, { passwordHash: await hashPw(newPw), password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
     return { ok: true }
   },
   /** 프로필 수정 */

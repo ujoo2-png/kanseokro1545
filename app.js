@@ -184,7 +184,7 @@ async function init() {
   Store.expireOldContracts()
   const vl = document.getElementById('version-label')
   if (vl) vl.textContent = '관리자 시스템 ' + Store.version
-  if (typeof ensureAdmin === 'function') ensureAdmin()
+  if (typeof ensureAdmin === 'function') await ensureAdmin()
   setupNavigation()
   setupDraggableModal()
   setupSidebar()
@@ -268,7 +268,7 @@ async function doForcePasswordChange() {
   if (!newPw || newPw.length < 4) { err.textContent = '새 비밀번호는 4자리 이상 입력하세요.'; err.style.display = 'block'; return }
   if (newPw !== newPw2) { err.textContent = '새 비밀번호가 일치하지 않습니다.'; err.style.display = 'block'; return }
   if (newPw === cur) { err.textContent = '현재 비밀번호와 동일합니다.'; err.style.display = 'block'; return }
-  const r = Store.changePassword(currentUser.id, cur, newPw)
+  const r = await Store.changePassword(currentUser.id, cur, newPw)
   if (r.error) { err.textContent = r.error; err.style.display = 'block'; return }
   const modal = document.getElementById('force-pw-modal')
   if (modal) modal.remove()
@@ -356,7 +356,7 @@ function saveMyProfile() {
   document.getElementById('user-info').textContent = currentUser.name + (currentUser.role === 'admin' ? ' (관리자)' : currentUser.role === 'manager' ? ' (매니저)' : ' (입주자)')
 }
 
-function changeMyPassword() {
+async function changeMyPassword() {
   const cur = document.getElementById('prof-pw-cur').value
   const newPw = document.getElementById('prof-pw-new').value
   const newPw2 = document.getElementById('prof-pw-new2').value
@@ -364,7 +364,7 @@ function changeMyPassword() {
   if (!cur) { msg.textContent = '현재 비밀번호를 입력하세요.'; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
   if (!newPw || newPw.length < 4) { msg.textContent = '새 비밀번호는 4자리 이상 입력하세요.'; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
   if (newPw !== newPw2) { msg.textContent = '새 비밀번호가 일치하지 않습니다.'; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
-  const r = Store.changePassword(currentUser.id, cur, newPw)
+  const r = await Store.changePassword(currentUser.id, cur, newPw)
   if (r.error) { msg.textContent = r.error; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
   Store.addNotification({ type: 'password_changed', text: `${currentUser.name}님이 비밀번호를 변경했습니다.`, createdAt: new Date().toISOString() })
   msg.textContent = '비밀번호가 변경되었습니다.'; msg.style.color = '#2d5427'; msg.style.display = 'block'
@@ -900,6 +900,7 @@ function switchSettingsTab(tabId) {
   document.getElementById(tabId).classList.add('active')
   if (tabId === 'tab-users') renderUsers()
   if (tabId === 'tab-reset-requests') renderPasswordResetRequests()
+  if (tabId === 'tab-login-log') renderLoginLog()
   if (tabId === 'tab-mobile') {
     const saved = localStorage.getItem('kanseokro1545_mobile_url')
     const input = document.getElementById('mobile-url')
@@ -908,6 +909,35 @@ function switchSettingsTab(tabId) {
       if (!saved) localStorage.setItem('kanseokro1545_mobile_url', input.value)
       updateQR()
     }
+  }
+}
+
+async function renderLoginLog() {
+  const el = document.getElementById('login-log-tbody')
+  if (!el) return
+  if (!currentUser || currentUser.role !== 'admin') {
+    el.innerHTML = '<tr><td colspan="5">관리자만 확인할 수 있습니다.</td></tr>'
+    return
+  }
+  try {
+    const sb = getSupabase()
+    if (!sb) throw new Error('Supabase 연결이 없습니다.')
+    const { data, error } = await sb.from('login_logs').select('*').order('created_at', { ascending: false }).limit(100)
+    if (error) throw error
+    if (!data || !data.length) {
+      el.innerHTML = '<tr><td colspan="5">기록이 없습니다.</td></tr>'
+      return
+    }
+    const label = { success: '성공', fail: '실패' }
+    el.innerHTML = data.map(r => `<tr>
+      <td>${esc(String(r.created_at || '').slice(0, 19).replace('T', ' '))}</td>
+      <td>${esc(r.username || '')}</td>
+      <td style="color:${r.result === 'success' ? '#2d5427' : '#c62828'};font-weight:600">${esc(label[r.result] || r.result)}</td>
+      <td>${esc(r.reason || '-')}</td>
+      <td style="font-size:11px;color:#888">${esc(String(r.user_agent || '').slice(0, 40))}</td>
+    </tr>`).join('')
+  } catch (e) {
+    el.innerHTML = `<tr><td colspan="5">조회 실패: ${esc(e.message)} — Supabase 인증 세션이 없으면 Dashboard → Authentication → Logs에서 확인하세요.</td></tr>`
   }
 }
 
@@ -959,8 +989,8 @@ function renderPasswordResetRequests() {
   }).join('')
 }
 
-function approveResetRequest(id) {
-  const tempPw = Store.approvePasswordResetRequest(id)
+async function approveResetRequest(id) {
+  const tempPw = await Store.approvePasswordResetRequest(id)
   if (tempPw) {
     renderPasswordResetRequests()
     renderDashAlerts()
@@ -2139,7 +2169,7 @@ function closeModal(e) {
 }
 
 /** 모달 저장 — 현재 열린 폼 데이터 수집 → Store 저장 → 리렌더 */
-function saveModal() {
+async function saveModal() {
   const type = state.currentModal
   switch (type) {
     case 'maintenance': { saveMaintenanceModal(); break }
@@ -2374,12 +2404,12 @@ function saveModal() {
         const uname = String(username || '').trim().toLowerCase()
         if (Store.getUsers().find(u => String(u.username || '').trim().toLowerCase() === uname)) return alert('이미 사용 중인 아이디입니다.')
         Store.addUser({
-          username, password: btoa(pw), name, email, phone, role, unitId,
+          username, passwordHash: await hashPw(pw), name, email, phone, role, unitId,
           status: 'active',
         })
       } else {
         const data = { name, email, phone, role, unitId }
-        if (pw) data.password = btoa(pw)
+        if (pw) { data.passwordHash = await hashPw(pw); data.password = null }
         Store.updateUser(state.editingId, data)
       }
       break
@@ -3411,24 +3441,47 @@ function renderDashMonthlyCheck() {
  * 로그인 후 미검침/미청구/미수금/계약만료(+60일)/진행중 유지보수를 순차 팝업으로 표시.
  * 각 팝업은 "오늘 하루 보지 않기"(localStorage, 날짜별)와 "닫기" 버튼 제공. */
 
-function _alertDismissedToday(id) {
-  const k = 'kanseokro1545_alert_' + id + '_today'
-  return localStorage.getItem(k) === new Date().toISOString().slice(0, 10)
-}
-function _dismissAlertToday(id) {
-  localStorage.setItem('kanseokro1545_alert_' + id + '_today', new Date().toISOString().slice(0, 10))
+let _alertDismissals = new Set()
+
+async function loadAlertDismissals() {
+  try {
+    const sb = getSupabase()
+    if (!sb || !currentUser) return
+    const day = new Date().toISOString().slice(0, 10)
+    const { data } = await sb.from('alert_dismissals').select('alert_id').eq('username', currentUser.username).eq('day', day)
+    _alertDismissals = new Set((data || []).map(r => r.alert_id))
+  } catch (e) { /* ignore */ }
 }
 
-function showLoginAlerts() {
+function _alertDismissedToday(id) { return _alertDismissals.has(id) }
+
+async function _dismissAlertToday(id) {
+  _alertDismissals.add(id)
+  try {
+    const sb = getSupabase()
+    if (!sb || !currentUser) return
+    await sb.from('alert_dismissals').upsert({
+      username: currentUser.username,
+      alert_id: id,
+      day: new Date().toISOString().slice(0, 10),
+    }, { onConflict: 'username,alert_id,day' })
+  } catch (e) { /* ignore */ }
+}
+
+async function showLoginAlerts() {
   if (!currentUser || typeof currentUser !== 'object') return
+  await loadAlertDismissals()
   const today = new Date().toISOString().slice(0, 10)
   const thisYm = today.slice(0, 7)
+  const privileged = currentUser.role === 'admin' || currentUser.role === 'manager'
+  const scoped = uid => privileged || !currentUser.unitId || currentUser.unitId === uid
   const units = Store.getUnits()
   const unitMap = {}
   units.forEach(u => { unitMap[u.id] = u })
   const unitName = id => unitMap[id] ? unitMap[id].name : '세대 ID ' + id
   const contracts = Store.getContracts()
-  const activeUnitIds = contracts.filter(c => c.status === 'active').map(c => c.unitId)
+  const activeContracts = contracts.filter(c => c.status === 'active' && scoped(c.unitId))
+  const activeUnitIds = activeContracts.map(c => c.unitId)
   const meters = Store.getMeters()
   const bills = Store.getBills()
 
@@ -3441,26 +3494,64 @@ function showLoginAlerts() {
   const billed = new Set(bills.filter(b => b.yearMonth === thisYm).map(b => b.unitId))
   const unbilled = activeUnitIds.filter(uid => !billed.has(uid))
 
-  const overdue = Store.getOverdueBills()
+  const overdue = Store.getOverdueBills().filter(o => scoped(o.bill?.unitId))
   const totalOverdue = overdue.reduce((s, o) => s + o.unpaid, 0)
 
   const endLimit = new Date()
   endLimit.setDate(endLimit.getDate() + 60)
   const endLimitStr = endLimit.toISOString().slice(0, 10)
-  const expiring = contracts.filter(c => c.status === 'active' && c.contractEnd && c.contractEnd >= today && c.contractEnd <= endLimitStr)
+  const expiring = activeContracts.filter(c => c.contractEnd && c.contractEnd >= today && c.contractEnd <= endLimitStr)
 
-  const mntActive = Store.getMaintenanceRecords().filter(r => r.status === 'in_progress' || r.status === 'pending')
+  const mntActive = Store.getMaintenanceRecords().filter(r => (r.status === 'in_progress' || r.status === 'pending') && scoped(r.unitId))
 
   const alerts = []
   if (unmetered.length) alerts.push({ id: 'unmetered', icon: '📊', color: '#1565c0', title: '미검침 세대', items: unmetered.map(uid => ({ text: unitName(uid), link: 'meter' })) })
   if (unbilled.length) alerts.push({ id: 'unbilled', icon: '📄', color: '#e65100', title: '미청구 세대', items: unbilled.map(uid => ({ text: unitName(uid), link: 'billing' })) })
-  if (overdue.length) alerts.push({ id: 'overdue', icon: '💰', color: '#c62828', title: `미수금 ${fmt(totalOverdue)}`, items: overdue.map(o => ({ text: `${unitName(o.unitId)} ${fmt(o.unpaid)}`, link: 'payment' })) })
+  if (overdue.length) alerts.push({ id: 'overdue', icon: '💰', color: '#c62828', title: `미수금 ${fmt(totalOverdue)}`, items: overdue.map(o => ({ text: `${unitName(o.bill?.unitId)} ${fmt(o.unpaid)}`, link: 'payment' })) })
   if (expiring.length) alerts.push({ id: 'expire', icon: '📅', color: '#f57f17', title: `계약 만료 예정 (${today} ~ ${endLimitStr})`, items: expiring.map(c => ({ text: `${unitName(c.unitId)} ${c.contractEnd}`, link: 'building', subTab: 'tab-contracts' })) })
   if (mntActive.length) alerts.push({ id: 'maintenance', icon: '🔧', color: '#e65100', title: '진행중인 유지보수', items: mntActive.map(r => ({ text: `${unitName(r.unitId)} ${r.title || ''}`, link: 'maintenance' })) })
+
+  if (privileged) {
+    const pending = Store.getUsers().filter(u => u.status === 'pending')
+    if (pending.length) alerts.push({ id: 'pending', icon: '👤', color: '#6a1b9a', title: '승인 대기 회원', items: pending.map(u => ({ text: `${u.name} (${u.username})`, link: 'settings', subTab: 'tab-users' })) })
+    const resets = Store.getPasswordResetRequests().filter(r => r.status === 'pending')
+    if (resets.length) alerts.push({ id: 'resets', icon: '🔑', color: '#c62828', title: '비밀번호 초기화 요청', items: resets.map(r => ({ text: `${r.name || r.username}`, link: 'settings', subTab: 'tab-reset-requests' })) })
+    const force = Store.getUsers().filter(u => u.mustChangePassword && u.status === 'active')
+    if (force.length) alerts.push({ id: 'force', icon: '🔐', color: '#e65100', title: '비밀번호 변경 대기', items: force.map(u => ({ text: u.name, link: 'settings', subTab: 'tab-users' })) })
+    const unanswered = Store.getInquiries().filter(q => !q.reply)
+    if (unanswered.length) alerts.push({ id: 'inquiry', icon: '📞', color: '#1565c0', title: '미답변 민원', items: unanswered.map(q => ({ text: String(q.content || '').slice(0, 40), link: 'inquiry' })) })
+  }
+
+  const forecast = buildMenuForecast({ activeContracts, unmetered, unbilled, overdue, expiring, mntActive, privileged })
+  if (forecast.length) alerts.push({ id: 'forecast', icon: '🧭', color: '#4527a0', title: '전체 메뉴 점검 · 예상 · 준비 사항', items: forecast })
 
   const queue = alerts.filter(a => !_alertDismissedToday(a.id))
   if (!queue.length) return
   _showLoginAlert(queue, 0)
+}
+
+function buildMenuForecast(ctx) {
+  const pending = ctx.privileged ? Store.getUsers().filter(u => u.status === 'pending').length : 0
+  const resets = ctx.privileged ? Store.getPasswordResetRequests().filter(r => r.status === 'pending').length : 0
+  const unanswered = ctx.privileged ? Store.getInquiries().filter(q => !q.reply).length : 0
+  const scheduled = Store.getMaintenanceRecords().filter(r => r.scheduledStartDate && r.status !== 'done' && r.status !== 'completed').length
+  const notices = Store.getNotices().length
+  const docs = Store.getDocuments().length
+  const thisMonthBills = Store.getBills().filter(b => b.yearMonth === new Date().toISOString().slice(0, 7)).length
+  const rows = [
+    { text: `🏠 대시보드 — 만료 ${ctx.expiring.length}건 · 미수 ${ctx.overdue.length}건 → 현황 확인`, link: 'dashboard' },
+    { text: `🏢 건물/세대/계약 — 계약 ${ctx.activeContracts.length}건 → 갱신·퇴거 서류 준비`, link: 'building' },
+    { text: `📊 검침 입력 — 미검침 ${ctx.unmetered.length}호 → 검침 일정 배정`, link: 'meter' },
+    { text: `📄 청구서 생성 — 미청구 ${ctx.unbilled.length}호 → 청구서 발행 준비`, link: 'billing' },
+    { text: `💰 수납/미수금 — 미수 ${fmt(ctx.overdue.reduce((s, o) => s + o.unpaid, 0))} → 독촉·수납 계획`, link: 'payment' },
+    { text: `📊 리포트 — 이번 달 청구 ${thisMonthBills}건 → 월말 리포트 확인`, link: 'report' },
+    { text: `🔧 유지보수 — 진행 ${ctx.mntActive.length}건 · 예정 ${scheduled}건 → 공사 일정 조정`, link: 'maintenance' },
+    { text: `📢 공지 발송 — 기존 공지 ${notices}건 → 다음 공지 초안 준비`, link: 'notice' },
+    { text: `📞 민원/문의 — 미답변 ${unanswered}건 → 답변 초안 준비`, link: 'inquiry' },
+    { text: `📚 자료실 — 자료 ${docs}건 → 최신 계약서·양식 정리`, link: 'library' },
+    { text: `⚙️ 설정 — 승인 대기 ${pending}건 · 초기화 요청 ${resets}건 → 권한·보안 처리`, link: 'settings' },
+  ]
+  return rows
 }
 
 function _showLoginAlert(queue, idx) {

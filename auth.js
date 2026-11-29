@@ -13,12 +13,47 @@ function getSbAuth() {
   return _sbAuth
 }
 
+function _hex(buf) { return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('') }
+function _salt() {
+  if (globalThis.crypto?.getRandomValues) return crypto.getRandomValues(new Uint8Array(16))
+  return Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))
+}
+function _simpleHash(text) {
+  let h = 5381
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0
+  return h.toString(16).padStart(8, '0')
+}
+
+async function hashPw(pw) {
+  const salt = _hex(_salt())
+  if (!globalThis.crypto?.subtle) return 'simple$' + salt + '$' + _simpleHash(salt + String(pw))
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array(salt.match(/.{2}/g).map(x => parseInt(x, 16))), iterations: 100000, hash: 'SHA-256' }, key, 256)
+  return 'pbkdf2$100000$' + salt + '$' + _hex(bits)
+}
+
+async function verifyPw(pw, hash) {
+  if (!hash) return false
+  if (hash.startsWith('pbkdf2$')) {
+    const [, iter, saltHex, hashHex] = hash.split('$')
+    const salt = new Uint8Array(saltHex.match(/.{2}/g).map(x => parseInt(x, 16)))
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits'])
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: Number(iter), hash: 'SHA-256' }, key, 256)
+    return _hex(bits) === hashHex
+  }
+  if (hash.startsWith('simple$')) {
+    const [, salt, h] = hash.split('$')
+    return _simpleHash(salt + String(pw)) === h
+  }
+  try { return btoa(String(pw)) === hash } catch (e) { return false }
+}
+
 // 첫 실행 시 기본 관리자 계정 생성
-function ensureAdmin() {
+async function ensureAdmin() {
   if (!Store.getUsers().find(u => u.role === 'admin')) {
     Store.addUser({
       username: 'admin',
-      password: btoa('admin1234'),
+      passwordHash: await hashPw('admin1234'),
       name: '관리자',
       email: 'admin@kanseokro.com',
       phone: '',
@@ -71,12 +106,47 @@ async function checkAuth() {
 
   const s = getSession()
   if (!s) return null
-  const user = Store.getUsers().find(u => u.id === s.id)
+  let user = Store.getUsers().find(u => u.id === s.id)
+  if (!user) {
+    user = await fetchRemoteUserById(s.id)
+    if (user) Store.getUsers().push(user)
+  }
   currentUser = user
   return user
 }
 
-function hashPw(pw) { return btoa(pw) }
+async function fetchRemoteUserById(id) {
+  try {
+    const sb = getSupabase()
+    if (!sb) return null
+    const { data } = await sb.from('users').select(USER_SAFE_FIELDS).eq('id', id)
+    return data && data[0] ? Store._toCamel(data[0]) : null
+  } catch (e) { return null }
+}
+
+async function fetchRemoteUsers(username) {
+  try {
+    const sb = getSupabase()
+    if (!sb) return []
+    const { data } = await sb.from('users').select(USER_SAFE_FIELDS).ilike('username', username)
+    return data ? Store._toCamel(data) : []
+  } catch (e) { return [] }
+}
+
+async function logLoginAttempt(username, result, user, reason) {
+  try {
+    const sb = getSupabase()
+    if (!sb) return
+    await sb.from('login_logs').insert({
+      username: String(username || '').slice(0, 100),
+      user_id: user?.id || null,
+      result,
+      reason: reason || null,
+      email: user?.email || null,
+      user_agent: String(navigator.userAgent || '').slice(0, 300),
+    })
+  } catch (e) { /* ignore */ }
+}
 
 // --- API ---
 
@@ -106,13 +176,14 @@ async function register(data) {
   }
   Store.addUser({
     username: data.username,
-    password: hashPw(data.password),
+    passwordHash: await hashPw(data.password),
     name: data.name,
     email: data.email,
     phone: data.phone,
     role: data.role || 'tenant',
     unitId: data.unitId || null,
     status: 'pending',
+    authId,
   })
   return { ok: true }
 }
@@ -125,12 +196,40 @@ function checkUsername(username) {
 async function login(username, password) {
   const uname = String(username || '').trim()
   const unameLower = uname.toLowerCase()
-  let user = Store.findUserByUsername(uname)
-  if (!user) user = (Store.getUsers() || []).find(u => String(u.username || '').trim().toLowerCase() === unameLower)
-  if (!user) return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
-  if (user.password !== hashPw(password)) return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
-  // 보안: 승인 여부와 관계없이 동일한 오류 메시지 반환 (계정 존재 노출 방지)
-  if (user.status !== 'active') return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
+  const matches = (Store.getUsers() || []).filter(u => String(u.username || '').trim().toLowerCase() === unameLower)
+  if (!matches.length) {
+    const remote = await fetchRemoteUsers(uname)
+    let added = false
+    for (const r of remote) {
+      if (!Store.getUsers().find(u => u.id === r.id)) { Store.getUsers().push(r); added = true }
+    }
+    if (added) Store.save()
+    matches.push(...remote.filter(r => String(r.username || '').trim().toLowerCase() === unameLower))
+  }
+  if (!matches.length) {
+    await logLoginAttempt(uname, 'fail', null, 'unknown_user')
+    return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
+  }
+
+  const active = matches.filter(u => u.status === 'active')
+  const pool = active.length ? active : matches
+  let user = null
+  for (const candidate of pool) {
+    if (await verifyPw(password, candidate.passwordHash || candidate.password)) { user = candidate; break }
+  }
+  // 보안: 계정 존재/승인 여부와 관계없이 동일한 오류 메시지 반환
+  if (!user) {
+    await logLoginAttempt(uname, 'fail', null, active.length ? 'wrong_password' : 'not_approved')
+    return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
+  }
+  if (user.status !== 'active') {
+    await logLoginAttempt(uname, 'fail', user, 'not_approved')
+    return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
+  }
+  if (user.password && !user.passwordHash) {
+    Store.updateUser(user.id, { passwordHash: await hashPw(password), password: null })
+  }
+  await logLoginAttempt(uname, 'success', user, null)
 
   // Supabase Auth 로그인 시도 (email 기반) — 성공 시 JWT 세션 확보
   let sbSession = null
