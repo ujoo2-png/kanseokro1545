@@ -1702,6 +1702,18 @@ function showModal(type, editData) {
           <option value="active" ${editData && editData.status === 'active' ? 'selected' : ''}>진행중</option>
           <option value="ended" ${editData && editData.status === 'ended' ? 'selected' : ''}>종료</option>
         </select></div>
+        ${editData ? `
+          ${Array.isArray(editData.changeHistory) && editData.changeHistory.length ? `
+            <div class="form-group" style="background:#fafafa;border:1px solid #eee;border-radius:6px;padding:8px 10px">
+              <label style="font-size:12px;color:#666">최근 수정 이력</label>
+              <div style="font-size:12px;color:#666;line-height:1.5">${editData.changeHistory.slice(-3).reverse().map(h =>
+                `${esc(String(h.at || '').slice(0, 16).replace('T', ' '))} ${esc(h.user || '')} — ${esc(h.reason || '')}`
+              ).join('<br>')}</div>
+            </div>` : ''}
+          <div class="form-group"><label>수정 사유 <span style="color:#c62828">*</span></label>
+            <input id="f-creason" placeholder="변경 내용과 사유를 반드시 입력하세요">
+          </div>
+        ` : ''}
       `
       break
     }
@@ -2169,6 +2181,16 @@ function closeModal(e) {
   document.getElementById('modal-overlay').classList.add('hidden')
 }
 
+/** 두 계약 기간이 겹치는지 확인 (YYYY-MM-DD 문자열 비교, 종료일 없으면 무기한으로 간주) */
+function _contractPeriodsOverlap(a, b) {
+  const startA = String(a.contractStart || '')
+  const startB = String(b.contractStart || '')
+  if (!startA || !startB) return false
+  const endA = String(a.contractEnd || '') || '9999-12-31'
+  const endB = String(b.contractEnd || '') || '9999-12-31'
+  return startA <= endB && startB <= endA
+}
+
 /** 모달 저장 — 현재 열린 폼 데이터 수집 → Store 저장 → 리렌더 */
 async function saveModal() {
   const type = state.currentModal
@@ -2233,13 +2255,39 @@ async function saveModal() {
         contractEnd: document.getElementById('f-cend').value,
         status: document.getElementById('f-cstatus').value,
       }
-      // 중복 진행중 계약 체크
-      if (data.status === 'active') {
-        const dup = Store.getContracts().find(c => c.id !== state.editingId && c.unitId === data.unitId && c.status === 'active')
-        if (dup) {
-          const u = Store.getUnits().find(u => u.id === data.unitId)
-          return alert(`"${u ? u.name : '해당 세대'}"에 이미 진행중인 계약이 있습니다.\n기존 계약을 종료 후 새 계약을 등록해주세요.`)
+      // 계약 기간 유효성 검사
+      if (data.contractStart && data.contractEnd && data.contractStart > data.contractEnd) {
+        return alert('계약 종료일은 계약 시작일 이후로 입력하세요.')
+      }
+      // 수정 시 수정사유 필수 입력
+      if (state.editingId) {
+        const reasonEl = document.getElementById('f-creason')
+        const reason = reasonEl ? reasonEl.value.trim() : ''
+        if (!reason) {
+          alert('계약을 수정할 경우 수정 사유를 반드시 입력하세요.')
+          if (reasonEl) reasonEl.focus()
+          return
         }
+        data.changeReason = reason
+        const original = Store.getContracts().find(c => c.id === state.editingId)
+        const history = Array.isArray(original && original.changeHistory) ? [...original.changeHistory] : []
+        history.push({
+          at: new Date().toISOString(),
+          user: currentUser ? currentUser.name : '',
+          reason,
+        })
+        data.changeHistory = history.slice(-20)
+      }
+      // 동일 세대 계약 기간 중복 체크 (상태 무관, 자기 자신 제외)
+      const overlap = Store.getContracts().find(c =>
+        c.id !== state.editingId &&
+        c.unitId === data.unitId &&
+        _contractPeriodsOverlap(c, data)
+      )
+      if (overlap) {
+        const u = Store.getUnits().find(u => u.id === data.unitId)
+        const period = [overlap.contractStart, overlap.contractEnd].filter(Boolean).join(' ~ ') || '기간 미지정'
+        return alert(`"${u ? u.name : '해당 세대'}"에 이미 등록된 계약 기간(${period})과 겹칩니다.\n기존 계약을 먼저 수정/종료한 뒤 등록해주세요.`)
       }
       if (fileInput && fileInput.files && fileInput.files[0]) {
         const file = fileInput.files[0]
