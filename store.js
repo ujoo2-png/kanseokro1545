@@ -8,7 +8,7 @@ const APP_VERSION = 'v1.25.0'
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
 const IDB_VERSION = 1
-const USER_SAFE_FIELDS = 'id,username,name,email,phone,role,unit_id,status,created_at,auth_id,must_change_password,last_password_change,updated_at,security_question'
+const USER_SAFE_FIELDS = 'id,username,name,email,phone,role,unit_id,status,created_at,auth_id,password_hash,must_change_password,last_password_change,updated_at,security_question'
 
 const Store = {
   version: APP_VERSION,
@@ -23,6 +23,7 @@ const Store = {
   _stampUpdatedAt() {
     const prev = this._lastSnapshot || {}
     const now = new Date().toISOString()
+    const pending = this._pendingSync || (this._pendingSync = {})
     const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     const plain = obj => {
       if (!obj || typeof obj !== 'object') return obj
@@ -34,7 +35,11 @@ const Store = {
       for (const item of (this._data[t] || [])) {
         if (!item || typeof item !== 'object') continue
         const before = prevArr.find(x => x && x.id === item.id)
-        if (!before || JSON.stringify(plain(item)) !== JSON.stringify(plain(before))) item.updatedAt = now
+        if (!before || JSON.stringify(plain(item)) !== JSON.stringify(plain(before))) {
+          item.updatedAt = now
+          if (!pending[t]) pending[t] = []
+          if (!pending[t].includes(item.id)) pending[t].push(item.id)
+        }
       }
     }
     const snap = {}
@@ -111,16 +116,23 @@ const Store = {
 
   _toSnake(obj) {
     const convert = k => k.replace(/([a-z])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toLowerCase()
-    if (Array.isArray(obj)) return obj.map(v => typeof v === 'object' && v ? this._toSnake(v) : v)
+    // Supabase의 date/timestamptz 컬럼은 빈 문자열('')을 거부한다. DB 전송 시에만 null로 정규화.
+    const norm = v => {
+      if (v === '') return null
+      if (Array.isArray(v)) return v.map(x => typeof x === 'object' && x ? this._toSnake(x) : (x === '' ? null : x))
+      if (v && typeof v === 'object') return this._toSnake(v)
+      return v
+    }
+    if (Array.isArray(obj)) return obj.map(v => typeof v === 'object' && v ? this._toSnake(v) : norm(v))
     if (obj && typeof obj === 'object') {
       const out = {}
       for (const k of Object.keys(obj)) {
         if (k === 'id') { out.id = obj[k]; continue }
-        out[convert(k)] = obj[k]
+        out[convert(k)] = norm(obj[k])
       }
       return out
     }
-    return obj
+    return norm(obj)
   },
 
   _toCamel(obj) {
@@ -218,6 +230,7 @@ const Store = {
     this._dedupeById()
     await this._migratePasswords()
     this._dedupeUsers()
+    this._dedupeMaintenanceCategories()
     this._migrateMeterDates()
     this.save()
     return this._data
@@ -306,6 +319,28 @@ const Store = {
     this._data.users = kept
   },
 
+  /** 같은 이름의 유지보수 카테고리 중복 제거 (name unique 제약 409 방지) */
+  _dedupeMaintenanceCategories() {
+    const cats = this._data.maintenanceCategories || []
+    const keepByKey = new Map()
+    const removeIds = []
+    for (const c of cats) {
+      const key = String(c.name || '').trim().toLowerCase()
+      if (!key) continue
+      if (keepByKey.has(key)) removeIds.push(c.id)
+      else keepByKey.set(key, c.id)
+    }
+    if (!removeIds.length) return
+    for (const rec of (this._data.maintenanceRecords || [])) {
+      if (!removeIds.includes(rec.categoryId)) continue
+      const old = cats.find(c => c.id === rec.categoryId)
+      const key = String((old && old.name) || '').trim().toLowerCase()
+      if (keepByKey.has(key)) rec.categoryId = keepByKey.get(key)
+    }
+    this._data.maintenanceCategories = cats.filter(c => !removeIds.includes(c.id))
+    removeIds.forEach(id => this._sbDelete('maintenanceCategories', id))
+  },
+
   /** 검침 날짜가 number면 문자열(yyyy-mm-dd)로 변환 (엑셀 serial number 방어) */
   _migrateMeterDates() {
     const meters = this._data.meters
@@ -364,14 +399,20 @@ const Store = {
   async _sbSaveAll() {
     const sb = getSupabase()
     if (!sb) return
+    // 변경된 행만 전송한다. 전체 테이블을 매번 upsert하면 documents의 큰 파일 때문에 500/타임아웃이 난다.
+    const pending = this._pendingSync || {}
     const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     for (const table of tables) {
-      const items = this._data[table]
-      if (!items || !items.length) continue
+      const ids = pending[table]
+      const all = this._data[table] || []
+      const items = ids && ids.length ? all.filter(x => ids.includes(x.id)) : []
+      if (!items.length) continue
       const snake = this._toSnake(items)
       if (table === 'users') snake.forEach(u => delete u.password)
-      try { await sb.from(this._sbTable(table)).upsert(snake, { onConflict: 'id' }) }
-      catch (e) { console.warn('Supabase save:', table, e.message) }
+      try {
+        await sb.from(this._sbTable(table)).upsert(snake, { onConflict: 'id' })
+        delete pending[table] // 성공한 테이블만 큐에서 제거 → 실패 건은 다음 save()에서 재시도
+      } catch (e) { console.warn('Supabase save:', table, e.message) }
     }
   },
 
