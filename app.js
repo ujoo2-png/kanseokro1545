@@ -189,6 +189,7 @@ async function init() {
   setupDraggableModal()
   setupSidebar()
   await checkAuth()
+  if (currentUser) await Store.init()
   applyAuthUI()
   onAuthChange(applyAuthUI)
   if (!currentUser) {
@@ -2399,17 +2400,28 @@ async function saveModal() {
       const unitId = parseInt(document.getElementById('f-u-unit').value) || null
       if (!username) return alert('아이디를 입력하세요.')
       if (!name) return alert('이름을 입력하세요.')
+      const sb = getSupabase()
       if (!isEdit) {
         if (!pw || pw.length < 4) return alert('비밀번호는 4자리 이상 입력하세요.')
         const uname = String(username || '').trim().toLowerCase()
         if (Store.getUsers().find(u => String(u.username || '').trim().toLowerCase() === uname)) return alert('이미 사용 중인 아이디입니다.')
-        Store.addUser({
-          username, passwordHash: await hashPw(pw), name, email, phone, role, unitId,
-          status: 'active',
-        })
+        if (sb && currentUser?.role === 'admin') {
+          const { error } = await sb.rpc('app_admin_create_user', {
+            p_username: username, p_password: pw, p_name: name, p_email: email,
+            p_phone: phone || '', p_role: role, p_unit_id: unitId,
+          })
+          if (error) return alert('Supabase 사용자 생성 실패: ' + error.message)
+        } else {
+          Store.addUser({ username, passwordHash: await hashPw(pw), name, email, phone, role, unitId, status: 'active' })
+        }
       } else {
+        const target = Store.getUsers().find(u => u.id === state.editingId)
+        if (pw && sb && target?.authId) {
+          const { error } = await sb.rpc('app_set_password', { p_auth_id: target.authId, p_password: pw })
+          if (error) return alert('Supabase 비밀번호 변경 실패: ' + error.message)
+        }
         const data = { name, email, phone, role, unitId }
-        if (pw) { data.passwordHash = await hashPw(pw); data.password = null }
+        if (pw) { data.passwordHash = pw && !target?.authId ? await hashPw(pw) : null; data.password = null }
         Store.updateUser(state.editingId, data)
       }
       break

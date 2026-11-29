@@ -434,7 +434,15 @@ const Store = {
     req.resolvedAt = new Date().toISOString()
     const user = this.findUserByUsername(req.username)
     if (user) {
-      this.updateUser(user.id, { passwordHash: await hashPw(tempPw), password: null, mustChangePassword: true })
+      let authDone = false
+      try {
+        const sb = getSupabase()
+        if (sb && user.authId) {
+          const { error } = await sb.rpc('app_set_password', { p_auth_id: user.authId, p_password: tempPw })
+          authDone = !error
+        }
+      } catch (e) { /* Auth 미전환 계정은 로컬 해시로 처리 */ }
+      this.updateUser(user.id, { passwordHash: authDone ? null : await hashPw(tempPw), password: null, mustChangePassword: true })
     }
     this.save()
     return tempPw
@@ -452,8 +460,20 @@ const Store = {
   async changePassword(userId, currentPw, newPw) {
     const user = (this._data.users || []).find(u => u.id === userId)
     if (!user) return { error: '사용자를 찾을 수 없습니다.' }
-    if (!await verifyPw(currentPw, user.passwordHash || user.password)) return { error: '현재 비밀번호가 일치하지 않습니다.' }
-    this.updateUser(userId, { passwordHash: await hashPw(newPw), password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
+    let authDone = false
+    try {
+      const sb = getSupabase()
+      if (sb && user.email) {
+        const { error: signError } = await sb.auth.signInWithPassword({ email: user.email, password: currentPw })
+        if (!signError) {
+          const { error } = await sb.auth.updateUser({ password: newPw })
+          if (error) return { error: error.message }
+          authDone = true
+        }
+      }
+    } catch (e) { /* Auth 미전환 계정은 로컬 해시로 처리 */ }
+    if (!authDone && !await verifyPw(currentPw, user.passwordHash || user.password)) return { error: '현재 비밀번호가 일치하지 않습니다.' }
+    this.updateUser(userId, { passwordHash: authDone ? null : await hashPw(newPw), password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
     return { ok: true }
   },
   /** 프로필 수정 */

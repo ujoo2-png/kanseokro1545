@@ -13,6 +13,24 @@ function getSbAuth() {
   return _sbAuth
 }
 
+async function rpcResolveEmail(username) {
+  try {
+    const sb = getSupabase()
+    if (!sb) return null
+    const { data } = await sb.rpc('app_resolve_email', { p_username: username })
+    return data && data[0] ? data[0].email : null
+  } catch (e) { return null }
+}
+
+async function rpcProfile() {
+  try {
+    const sb = getSupabase()
+    if (!sb) return null
+    const { data } = await sb.rpc('app_profile')
+    return data && data[0] ? Store._toCamel(data[0]) : null
+  } catch (e) { return null }
+}
+
 function _hex(buf) { return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('') }
 function _salt() {
   if (globalThis.crypto?.getRandomValues) return crypto.getRandomValues(new Uint8Array(16))
@@ -104,6 +122,21 @@ async function checkAuth() {
     } catch (e) { /* ignore */ }
   }
 
+  try {
+    const { data } = await sbAuth.getSession()
+    if (data?.session) {
+      const profile = await rpcProfile()
+      if (profile && profile.status === 'active') {
+        sessionStorage.setItem('kanseokro1545_session', JSON.stringify({
+          id: profile.id, username: profile.username, name: profile.name,
+          role: profile.role, unitId: profile.unitId,
+        }))
+        currentUser = profile
+        return profile
+      }
+    }
+  } catch (e) { /* ignore */ }
+
   const s = getSession()
   if (!s) return null
   let user = Store.getUsers().find(u => u.id === s.id)
@@ -165,14 +198,28 @@ async function register(data) {
     } catch (e) { return { error: '이미 사용 중인 아이디입니다.' } }
   }
   if (data.email && users.find(u => u.email === data.email)) return { error: '이미 사용 중인 이메일입니다.' }
-  // Supabase Auth 회원가입
+  // Supabase Auth 회원가입 후 SECURITY DEFINER RPC로 앱 사용자 생성
   let authId = null
   const sbAuth = getSbAuth()
   if (sbAuth && data.email) {
     try {
-      const { data: authData } = await sbAuth.signUp({ email: data.email, password: data.password })
-      if (authData?.user) authId = authData.user.id
-    } catch (e) { console.warn('Supabase Auth register:', e.message) }
+      const { data: authData, error } = await sbAuth.signUp({ email: data.email, password: data.password })
+      if (error) return { error: error.message }
+      authId = authData?.user?.id
+    } catch (e) { return { error: e.message } }
+  }
+  const sb = getSupabase()
+  if (sb && authId) {
+    const { error } = await sb.rpc('app_register', {
+      p_username: data.username,
+      p_password: data.password,
+      p_name: data.name,
+      p_email: data.email,
+      p_phone: data.phone || '',
+      p_auth_id: authId,
+    })
+    if (error) return { error: error.message }
+    return { ok: true }
   }
   Store.addUser({
     username: data.username,
@@ -196,30 +243,45 @@ function checkUsername(username) {
 async function login(username, password) {
   const uname = String(username || '').trim()
   const unameLower = uname.toLowerCase()
-  const matches = (Store.getUsers() || []).filter(u => String(u.username || '').trim().toLowerCase() === unameLower)
-  if (!matches.length) {
-    const remote = await fetchRemoteUsers(uname)
-    let added = false
-    for (const r of remote) {
-      if (!Store.getUsers().find(u => u.id === r.id)) { Store.getUsers().push(r); added = true }
+  let user = null
+  let sbSession = null
+  const sbAuth = getSbAuth()
+
+  // 1순위: Supabase Auth (아이디 → 이메일은 SECURITY DEFINER RPC로만 조회)
+  const email = await rpcResolveEmail(uname)
+  if (sbAuth && email) {
+    try {
+      const { data } = await sbAuth.signInWithPassword({ email, password })
+      sbSession = data?.session
+    } catch (e) { console.warn('Supabase Auth login:', e.message) }
+    if (sbSession) {
+      user = await rpcProfile()
+      if (user && !Store.getUsers().find(u => u.id === user.id)) Store.getUsers().push(user)
     }
-    if (added) Store.save()
-    matches.push(...remote.filter(r => String(r.username || '').trim().toLowerCase() === unameLower))
-  }
-  if (!matches.length) {
-    await logLoginAttempt(uname, 'fail', null, 'unknown_user')
-    return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
   }
 
-  const active = matches.filter(u => u.status === 'active')
-  const pool = active.length ? active : matches
-  let user = null
-  for (const candidate of pool) {
-    if (await verifyPw(password, candidate.passwordHash || candidate.password)) { user = candidate; break }
-  }
-  // 보안: 계정 존재/승인 여부와 관계없이 동일한 오류 메시지 반환
+  // 2순위: Auth 미전환 계정용 로컬/원격 캐시 폴백
   if (!user) {
-    await logLoginAttempt(uname, 'fail', null, active.length ? 'wrong_password' : 'not_approved')
+    const matches = (Store.getUsers() || []).filter(u => String(u.username || '').trim().toLowerCase() === unameLower)
+    if (!matches.length) {
+      const remote = await fetchRemoteUsers(uname)
+      let added = false
+      for (const r of remote) {
+        if (!Store.getUsers().find(u => u.id === r.id)) { Store.getUsers().push(r); added = true }
+      }
+      if (added) Store.save()
+      matches.push(...remote.filter(r => String(r.username || '').trim().toLowerCase() === unameLower))
+    }
+    const active = matches.filter(u => u.status === 'active')
+    const pool = active.length ? active : matches
+    for (const candidate of pool) {
+      if (await verifyPw(password, candidate.passwordHash || candidate.password)) { user = candidate; break }
+    }
+  }
+
+  // 계정 존재/승인 여부와 관계없이 동일한 오류 메시지 반환
+  if (!user) {
+    await logLoginAttempt(uname, 'fail', null, 'invalid_credentials')
     return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
   }
   if (user.status !== 'active') {
@@ -229,19 +291,7 @@ async function login(username, password) {
   if (user.password && !user.passwordHash) {
     Store.updateUser(user.id, { passwordHash: await hashPw(password), password: null })
   }
-  await logLoginAttempt(uname, 'success', user, null)
-
-  // Supabase Auth 로그인 시도 (email 기반) — 성공 시 JWT 세션 확보
-  let sbSession = null
-  const sbAuth = getSbAuth()
-  if (sbAuth && user.email) {
-    try {
-      const { data } = await sbAuth.signInWithPassword({ email: user.email, password })
-      sbSession = data?.session
-    } catch (e) {
-      console.warn('Supabase Auth login:', e.message)
-    }
-  }
+  await logLoginAttempt(uname, 'success', user, sbSession ? 'supabase_auth' : 'local_fallback')
 
   setSession(user, sbSession)
   return { ok: true, user, mustChangePassword: !!user.mustChangePassword }
@@ -422,6 +472,7 @@ async function doLogin() {
   if (!id || !pw) { err.textContent = '아이디와 비밀번호를 입력하세요.'; err.style.display = 'block'; return }
   const r = await login(id, pw)
   if (r.error) { err.textContent = r.error; err.style.display = 'block'; return }
+  await Store.init()
   closeAuthModal(true)
   applyAuthUI()
   restorePageState()

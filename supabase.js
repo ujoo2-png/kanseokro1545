@@ -10,7 +10,9 @@ function initSupabase() {
     console.warn('Supabase: @supabase/supabase-js CDN이 로드되지 않았습니다.')
     return null
   }
-  supabaseClient = supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey)
+  supabaseClient = supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.anonKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+  })
   return supabaseClient
 }
 
