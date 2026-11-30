@@ -2489,7 +2489,9 @@ async function saveModal() {
               }
             } catch (e) { /* RPC 미배포/세션 없음 → 로컬 해시 폴백 */ }
           }
-          data.passwordHash = authDone ? null : await hashPw(pw)
+          // Auth 변경 성공 여부와 무관하게 앱 폴백 해시를 항상 유지한다.
+          // Auth 비밀번호가 나중에 어긋나도 이 계정으로 로그인할 수 있어야 한다.
+          data.passwordHash = await hashPw(pw)
           data.password = null
           data.mustChangePassword = false
         }

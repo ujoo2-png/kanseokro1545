@@ -256,7 +256,23 @@ async function login(username, password) {
     } catch (e) { console.warn('Supabase Auth login:', e.message) }
     if (sbSession) {
       user = await rpcProfile()
-      if (user && !Store.getUsers().find(u => u.id === user.id)) Store.getUsers().push(user)
+      if (user) {
+        const existing = Store.getUsers().find(u => u.id === user.id)
+        if (existing) {
+          // Auth 프로필에는 password_hash가 없다. 기존 로컬 해시를 유지해야
+          // Auth 비밀번호가 어긋났을 때 폴백 로그인이 살아남는다.
+          user = { ...existing, ...user }
+        } else {
+          Store.getUsers().push(user)
+        }
+        if (!user.passwordHash && !user.password) {
+          // Auth 로그인에 성공한 바로 그 비밀번호로 폴백 해시를 재생성한다.
+          // 이후 Auth 비밀번호가 바뀌어도 같은 비밀번호로 앱 로그인이 가능하다.
+          const regenerated = await hashPw(password)
+          user.passwordHash = regenerated
+          Store.updateUser(user.id, { passwordHash: regenerated, password: null })
+        }
+      }
     }
   }
 

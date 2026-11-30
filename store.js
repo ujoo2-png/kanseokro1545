@@ -3,7 +3,7 @@
  * 간석로1545 관리자 시스템 v1.17.2
  * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.26.0'
+const APP_VERSION = 'v1.27.0'
 
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
@@ -563,7 +563,8 @@ const Store = {
           }
         }
       } catch (e) { /* RPC 미배포/세션 없음 → 로컬 해시로 처리 */ }
-      this.updateUser(user.id, { passwordHash: authDone ? null : await hashPw(tempPw), password: null, mustChangePassword: true })
+      // Auth RPC 성공 여부와 무관하게 폴백 해시를 항상 저장한다.
+      this.updateUser(user.id, { passwordHash: await hashPw(tempPw), password: null, mustChangePassword: true })
     }
     this.save()
     return tempPw
@@ -594,7 +595,8 @@ const Store = {
       }
     } catch (e) { /* Auth 미전환 계정은 로컬 해시로 처리 */ }
     if (!authDone && !await verifyPw(currentPw, user.passwordHash || user.password)) return { error: '현재 비밀번호가 일치하지 않습니다.' }
-    this.updateUser(userId, { passwordHash: authDone ? null : await hashPw(newPw), password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
+    // Auth 변경이 성공해도 로컬 PBKDF2 해시를 지우지 않는다. (이중 로그인 경로 유지)
+    this.updateUser(userId, { passwordHash: await hashPw(newPw), password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
     return { ok: true }
   },
   /** 프로필 수정 */
