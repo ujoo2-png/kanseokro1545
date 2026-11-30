@@ -3,12 +3,21 @@
  * 간석로1545 관리자 시스템 v1.17.2
  * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.25.0'
+const APP_VERSION = 'v1.26.0'
 
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
 const IDB_VERSION = 1
 const USER_SAFE_FIELDS = 'id,username,name,email,phone,role,unit_id,status,created_at,auth_id,password_hash,must_change_password,last_password_change,updated_at,security_question'
+
+// 초기 로드에서는 무거운 첨부파일(file_data)을 제외한다. 미리보기 열 때만 개별 요청한다.
+const LIGHT_FIELDS = {
+  contracts: 'id,unit_id,tenant,phone,email,emergency,emergency_rel,agency,bank_name,account_number,account_holder,welfare,rent,maintenance_fee,deposit,due_date,contract_start,contract_end,status,file_name,file_type,updated_at,change_reason,change_history',
+  documents: 'id,title,category,description,file_name,file_type,created_at,updated_at',
+  notices: 'id,title,content,date,sent,file_name,file_type,updated_at',
+}
+// 위 표에 있는 테이블은 초기 로드에서 file_data를 제외하므로 로컬 캐시의 첨부파일을 다시 업로드하지 않는다.
+const HEAVY_FIELDS = Object.keys(LIGHT_FIELDS)
 
 const Store = {
   version: APP_VERSION,
@@ -20,6 +29,42 @@ const Store = {
   _db: null,
   _lastSnapshot: null,
 
+  /** 다음 동기화에서 전송할 행 ID 등록 */
+  _queueSync(table, id) {
+    if (!id) return
+    const pending = this._pendingSync || (this._pendingSync = {})
+    if (!pending[table]) pending[table] = []
+    if (!pending[table].includes(id)) pending[table].push(id)
+  },
+
+  /** 비교용 스냅샷 (updatedAt/첨부파일은 변경 감지에서 제외) */
+  _snapshot() {
+    const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
+    const plain = obj => {
+      if (!obj || typeof obj !== 'object') return obj
+      const { updatedAt, fileData, ...rest } = obj
+      return rest
+    }
+    const snap = {}
+    for (const t of tables) snap[t] = (this._data[t] || []).map(plain)
+    this._lastSnapshot = snap
+  },
+
+  /** 첨부파일은 미리보기 요청 시에만 개별 조회 */
+  async fetchFileData(table, id) {
+    const sb = getSupabase()
+    if (!sb) return null
+    try {
+      const { data } = await sb.from(this._sbTable(table)).select('file_data').eq('id', id).maybeSingle()
+      if (data) {
+        const row = (this._data[table] || []).find(x => x.id === id)
+        if (row) row.fileData = data.file_data || null
+        return data.file_data || null
+      }
+    } catch (e) { console.warn('파일 로드 실패:', table, e.message) }
+    return null
+  },
+
   _stampUpdatedAt() {
     const prev = this._lastSnapshot || {}
     const now = new Date().toISOString()
@@ -27,7 +72,7 @@ const Store = {
     const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     const plain = obj => {
       if (!obj || typeof obj !== 'object') return obj
-      const { updatedAt, ...rest } = obj
+      const { updatedAt, fileData, ...rest } = obj
       return rest
     }
     for (const t of tables) {
@@ -224,6 +269,7 @@ const Store = {
   async init() {
     const local = await this._readLocalData()
     this._data = this._resetData()
+    this._pendingSync = {}
     await this._loadTombstones()
     await this._loadFromSupabase(local)
     this._ensureArrays()
@@ -232,6 +278,8 @@ const Store = {
     this._dedupeUsers()
     this._dedupeMaintenanceCategories()
     this._migrateMeterDates()
+    // 이미 Supabase에 있는 데이터를 다시 올리지 않도록 현재 상태를 스냅샷으로 확정
+    this._snapshot()
     this.save()
     return this._data
   },
@@ -245,15 +293,21 @@ const Store = {
     const sb = getSupabase()
     const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     const deletedIds = this._getDeletedIds()
-    for (const table of tables) {
+
+    // 15개 테이블을 직렬로 기다리지 않고 병렬 조회
+    const loaded = await Promise.all(tables.map(async table => {
       let remote = null
       if (sb) {
         try {
-          const fields = table === 'users' ? USER_SAFE_FIELDS : '*'
+          const fields = table === 'users' ? USER_SAFE_FIELDS : (LIGHT_FIELDS[table] || '*')
           const { data } = await sb.from(this._sbTable(table)).select(fields)
           if (data) remote = this._toCamel(data)
         } catch (e) { console.warn('Supabase load error:', table, e) }
       }
+      return { table, remote }
+    }))
+
+    for (const { table, remote } of loaded) {
       const skip = deletedIds[table] || []
       const merged = remote ? remote.filter(r => !skip.includes(r.id)) : []
       const localRows = local && local[table] ? local[table] : []
@@ -263,11 +317,19 @@ const Store = {
         if (idx > -1) {
           const r = merged[idx]
           const combined = { ...r }
+          let filled = false
           for (const [k, v] of Object.entries(l)) {
-            if (r[k] === undefined || r[k] === null || r[k] === '') combined[k] = v
+            // 경량 조회 테이블의 fileData는 로컬 캐시값일 뿐이다. 이를 다시 업로드하면
+            // 수 MB짜리 Base64가 매 로그인마다 재전송되어 첫 화면이 매우 느려진다.
+            if (HEAVY_FIELDS.includes(table) && k === 'fileData') continue
+            if (r[k] === undefined || r[k] === null || r[k] === '') { combined[k] = v; filled = true }
           }
           merged[idx] = combined
-        } else merged.push(l)
+          if (filled) this._queueSync(table, l.id)
+        } else {
+          merged.push(l)
+          this._queueSync(table, l.id) // 원격에 없는 로컬 행만 업로드
+        }
       }
       this._data[table] = merged
     }
@@ -308,6 +370,7 @@ const Store = {
         return aa - bb || Number(a.id) - Number(b.id)
       })
       const primary = { ...group[0] }
+      this._queueSync('users', primary.id)
       for (const dup of group.slice(1)) {
         for (const [k, v] of Object.entries(dup)) {
           if (primary[k] === undefined || primary[k] === null || primary[k] === '') primary[k] = v
@@ -335,7 +398,10 @@ const Store = {
       if (!removeIds.includes(rec.categoryId)) continue
       const old = cats.find(c => c.id === rec.categoryId)
       const key = String((old && old.name) || '').trim().toLowerCase()
-      if (keepByKey.has(key)) rec.categoryId = keepByKey.get(key)
+      if (keepByKey.has(key)) {
+        rec.categoryId = keepByKey.get(key)
+        this._queueSync('maintenanceRecords', rec.id)
+      }
     }
     this._data.maintenanceCategories = cats.filter(c => !removeIds.includes(c.id))
     removeIds.forEach(id => this._sbDelete('maintenanceCategories', id))
@@ -353,7 +419,8 @@ const Store = {
         changed = true
       }
     }
-    if (changed) this.save()
+    // init() 마지막 save()에서 한 번만 반영한다. 여기서 save()를 또 부르면 초기화 중 불필요한 업로드가 발생한다.
+    return changed
   },
 
   /** 모든 데이터를 빈 배열로 초기화 */
@@ -479,10 +546,13 @@ const Store = {
       try {
         const sb = getSupabase()
         if (sb && user.authId) {
-          const { error } = await sb.rpc('app_set_password', { p_auth_id: user.authId, p_password: tempPw })
-          authDone = !error
+          const { data: sessionData } = await sb.auth.getSession()
+          if (sessionData?.session) {
+            const { error } = await sb.rpc('app_set_password', { p_auth_id: user.authId, p_password: tempPw })
+            authDone = !error
+          }
         }
-      } catch (e) { /* Auth 미전환 계정은 로컬 해시로 처리 */ }
+      } catch (e) { /* RPC 미배포/세션 없음 → 로컬 해시로 처리 */ }
       this.updateUser(user.id, { passwordHash: authDone ? null : await hashPw(tempPw), password: null, mustChangePassword: true })
     }
     this.save()
@@ -595,7 +665,12 @@ const Store = {
   /** 계약 수정 */
   updateContract(id, data) {
     const idx = this._data.contracts.findIndex(x => x.id === id)
-    if (idx > -1) { this._data.contracts[idx] = { ...this._data.contracts[idx], ...data }; this.save() }
+    if (idx > -1) {
+      this._data.contracts[idx] = { ...this._data.contracts[idx], ...data }
+      // 첨부파일은 변경 감지에서 제외했으므로 명시적으로 동기화 큐에 넣는다.
+      if ('fileData' in data) this._queueSync('contracts', id)
+      this.save()
+    }
   },
   /** 계약 삭제 */
   deleteContract(id) {
@@ -794,7 +869,11 @@ const Store = {
   /** 공지 수정 (sent/발송시간) */
   updateNotice(id, data) {
     const idx = this._data.notices.findIndex(n => n.id === id)
-    if (idx > -1) { this._data.notices[idx] = { ...this._data.notices[idx], ...data }; this.save() }
+    if (idx > -1) {
+      this._data.notices[idx] = { ...this._data.notices[idx], ...data }
+      if ('fileData' in data) this._queueSync('notices', id)
+      this.save()
+    }
   },
   /** 공지 삭제 */
   deleteNotice(id) {
@@ -850,7 +929,11 @@ const Store = {
   /** 자료실 파일 수정 */
   updateDocument(id, data) {
     const idx = this._data.documents.findIndex(x => x.id === id)
-    if (idx > -1) { this._data.documents[idx] = { ...this._data.documents[idx], ...data }; this.save() }
+    if (idx > -1) {
+      this._data.documents[idx] = { ...this._data.documents[idx], ...data }
+      if ('fileData' in data) this._queueSync('documents', id)
+      this.save()
+    }
   },
   /** 자료실 파일 삭제 */
   deleteDocument(id) {

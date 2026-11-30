@@ -180,22 +180,24 @@ function restorePageState() {
 
 /** 앱 초기화 — Store 로드 → 네비게이션/모달/사이드바 설정 → 전체 렌더 + 통계 갱신 */
 async function init() {
-  await Store.init()
-  Store.expireOldContracts()
-  const vl = document.getElementById('version-label')
-  if (vl) vl.textContent = '관리자 시스템 ' + Store.version
-  if (typeof ensureAdmin === 'function') await ensureAdmin()
+  // 인증 전에는 Store를 초기화하지 않는다. (anon RLS 조회 + 재업로드 시도 낭비 제거)
+  if (!Store._data) Store._data = Store._resetData()
   setupNavigation()
   setupDraggableModal()
   setupSidebar()
+  const vl = document.getElementById('version-label')
+  if (vl) vl.textContent = '관리자 시스템 ' + Store.version
   await checkAuth()
-  if (currentUser) await Store.init()
   applyAuthUI()
   onAuthChange(applyAuthUI)
   if (!currentUser) {
     showAuthModal('login')
     return
   }
+  // 로그인 세션이 확인된 뒤 단 한 번만 데이터 로드
+  await Store.init()
+  Store.expireOldContracts()
+  if (typeof ensureAdmin === 'function') await ensureAdmin()
   restorePageState()
   const activePage = document.querySelector('#nav a.active')
   if (activePage) {
@@ -668,7 +670,7 @@ function renderContracts() {
     const badge = c.status === 'active' ? 'badge-paid' : 'badge-unpaid'
     const label = c.status === 'active' ? '진행중' : '종료'
     const activeClass = c.status === 'active' ? 'row-active' : ''
-    const hasFile = c.fileName && c.fileData
+    const hasFile = !!c.fileName
     return `<tr class="${activeClass}">
       ${_ck(c.id)}
       <td>${unit ? `<a href="#" onclick="editContract(${c.id});return false" style="color:#2d5427;text-decoration:none;font-weight:600">${unit.name}</a>` : '알 수 없음'}</td>
@@ -1286,7 +1288,7 @@ function renderNotices() {
   tbody.innerHTML = notices.map(n => `
     <tr>
       ${_ck(n.id)}
-      <td><a href="#" onclick="showNoticeDetail(${n.id});return false" style="color:#2d5427;text-decoration:none">${n.title} ${n.fileData ? '<span style="color:#888;font-size:11px">📎</span>' : ''}</a></td>
+      <td><a href="#" onclick="showNoticeDetail(${n.id});return false" style="color:#2d5427;text-decoration:none">${n.title} ${n.fileName ? '<span style="color:#888;font-size:11px">📎</span>' : ''}</a></td>
       <td>${n.date}</td>
       <td><span class="badge ${n.sent ? 'badge-paid' : 'badge-pending'}">${n.sent ? '발송완료' : '미발송'}</span></td>
       <td>
@@ -1384,7 +1386,9 @@ function renderUsers() {
   tbody.innerHTML = users.map(u => {
     const roleLabel = { admin: '관리자', manager: '매니저', tenant: '입주자' }[u.role] || u.role
     const unitName = u.unitId ? (units.find(x => x.id === u.unitId)?.name || '-') : '-'
-    const canDelete = currentUser && currentUser.id !== u.id
+    // 관리자는 다른 모든 계정을 관리할 수 있다. 자기 계정도 '다른 활성 관리자'가 있으면 삭제 허용.
+    const activeAdminCount = Store.getUsers().filter(x => x.role === 'admin' && x.status === 'active').length
+    const canDelete = currentUser && (currentUser.id !== u.id || (currentUser.role === 'admin' && activeAdminCount > 1))
     const isPending = u.status !== 'active'
     return `<tr>
       ${_ck(u.id)}
@@ -1929,7 +1933,7 @@ function showModal(type, editData) {
         <p style="font-size:15px;font-weight:600;margin-bottom:8px">${esc(n.title)}</p>
         <p style="font-size:12px;color:#888;margin-bottom:12px">${n.date || '-'} ${n.sent ? '· 발송완료' : '· 미발송'}</p>
         <div style="font-size:13px;line-height:1.6;white-space:pre-wrap">${esc(n.content || '')}</div>
-        ${n.fileData ? `<div style="margin-top:14px;border-top:1px solid #eee;padding-top:10px">
+        ${n.fileName ? `<div style="margin-top:14px;border-top:1px solid #eee;padding-top:10px">
           <span style="font-size:12px;color:#666">📎 <a href="#" onclick="previewNoticeFile(${n.id});return false" style="color:#2d5427">${esc(n.fileName)}</a></span>
         </div>` : ''}
       `
@@ -2147,7 +2151,8 @@ function showModal(type, editData) {
         }
         if (isEdit) {
           const existing = Store.getDocuments().find(x => x.id === editData.id)
-          if (existing && existing.fileData) { docData.fileName = existing.fileName; docData.fileType = existing.fileType; docData.fileData = existing.fileData }
+          // 첨부파일 본문(fileData)은 초기 로드에서 제외된다. 파일명만 유지하면 DB의 file_data는 그대로 보존된다.
+          if (existing && existing.fileName) { docData.fileName = existing.fileName; docData.fileType = existing.fileType }
           Store.updateDocument(editData.id, docData)
         } else {
           Store.addDocument(docData)
@@ -2428,7 +2433,8 @@ async function saveModal() {
       // 파일 변경이 없으면 기존 파일 유지 (editing 시)
       if (state.editingId) {
         const existing = Store.getNotices().find(x => x.id === state.editingId)
-        if (existing && existing.fileData) { data.fileName = existing.fileName; data.fileType = existing.fileType; data.fileData = existing.fileData }
+        // 첨부파일 본문은 요청 시에만 조회한다. 파일명만 유지해도 DB의 file_data는 유지된다.
+        if (existing && existing.fileName) { data.fileName = existing.fileName; data.fileType = existing.fileType }
         data.date = existing.date
         data.sent = existing.sent
         Store.updateNotice(state.editingId, data)
@@ -2464,12 +2470,27 @@ async function saveModal() {
         }
       } else {
         const target = Store.getUsers().find(u => u.id === state.editingId)
-        if (pw && sb && target?.authId) {
-          const { error } = await sb.rpc('app_set_password', { p_auth_id: target.authId, p_password: pw })
-          if (error) return alert('Supabase 비밀번호 변경 실패: ' + error.message)
-        }
         const data = { name, email, phone, role, unitId }
-        if (pw) { data.passwordHash = pw && !target?.authId ? await hashPw(pw) : null; data.password = null }
+        if (pw) {
+          let authDone = false
+          // Supabase Auth 세션이 있고 RPC가 배포된 경우에만 Auth 비밀번호를 바꾼다.
+          // 세션이 없거나 v14 미적용이면 관리자라도 로컬 PBKDF2 해시로 변경을 완료한다.
+          if (sb && target?.authId) {
+            try {
+              const { data: sessionData } = await sb.auth.getSession()
+              if (sessionData?.session) {
+                const { error } = await sb.rpc('app_set_password', { p_auth_id: target.authId, p_password: pw })
+                if (!error) authDone = true
+                else if (!/Could not find the function|PGRST202|permission denied|not found/i.test(String(error.message || ''))) {
+                  return alert('Supabase 비밀번호 변경 실패: ' + error.message)
+                }
+              }
+            } catch (e) { /* RPC 미배포/세션 없음 → 로컬 해시 폴백 */ }
+          }
+          data.passwordHash = authDone ? null : await hashPw(pw)
+          data.password = null
+          data.mustChangePassword = false
+        }
         Store.updateUser(state.editingId, data)
       }
       break
@@ -2520,9 +2541,11 @@ function deleteContract(id) {
   renderAll()
 }
 
-function previewContractFile(id) {
+async function previewContractFile(id) {
   const c = Store.getContracts().find(x => x.id === id)
-  if (!c || !c.fileData) return alert('첨부 파일이 없습니다.')
+  if (!c) return alert('계약을 찾을 수 없습니다.')
+  if (!c.fileData) await Store.fetchFileData('contracts', id)
+  if (!c.fileData) return alert('첨부 파일이 없습니다.')
   const w = window.open('', '_blank')
   w.document.write(`<html><head><title>${c.fileName}</title><style>body{margin:0;display:flex;justify-content:center;background:#eee}iframe{width:100%;height:100vh;border:none}</style></head><body>`)
   if (c.fileType && c.fileType.startsWith('image/')) {
@@ -2541,9 +2564,11 @@ function removeContractFile(id) {
 }
 
 /** 공지 첨부 파일 미리보기 */
-function previewNoticeFile(id) {
+async function previewNoticeFile(id) {
   const n = Store.getNotices().find(x => x.id === id)
-  if (!n || !n.fileData) return alert('첨부 파일이 없습니다.')
+  if (!n) return alert('공지를 찾을 수 없습니다.')
+  if (!n.fileData) await Store.fetchFileData('notices', id)
+  if (!n.fileData) return alert('첨부 파일이 없습니다.')
   const w = window.open('', '_blank')
   w.document.write(`<html><head><title>${n.fileName}</title><style>body{margin:0;display:flex;justify-content:center;background:#eee}iframe{width:100%;height:100vh;border:none}</style></head><body>`)
   if (n.fileType && n.fileType.startsWith('image/')) {
@@ -3992,9 +4017,11 @@ function deleteDocumentItem(id) {
   renderDocuments()
 }
 
-function previewDocumentFile(id) {
+async function previewDocumentFile(id) {
   const doc = Store.getDocuments().find(d => d.id === id)
-  if (!doc || !doc.fileData) return alert('첨부 파일이 없습니다.')
+  if (!doc) return alert('자료를 찾을 수 없습니다.')
+  if (!doc.fileData) await Store.fetchFileData('documents', id)
+  if (!doc.fileData) return alert('첨부 파일이 없습니다.')
   openFilePreview(doc.fileName, doc.fileType, doc.fileData)
 }
 
