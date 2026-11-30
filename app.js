@@ -180,8 +180,10 @@ function restorePageState() {
 
 /** 앱 초기화 — Store 로드 → 네비게이션/모달/사이드바 설정 → 전체 렌더 + 통계 갱신 */
 async function init() {
-  // 인증 전에는 Store를 초기화하지 않는다. (anon RLS 조회 + 재업로드 시도 낭비 제거)
+  // 인증 전에는 전체 Store 초기화(원격 15개 조회)를 하지 않는다.
+  // 다만 로그인 폴백용 사용자 캐시만 로컬에서 복원해 구계정 로그인을 유지한다.
   if (!Store._data) Store._data = Store._resetData()
+  await Store.loadLocalUsers()
   setupNavigation()
   setupDraggableModal()
   setupSidebar()

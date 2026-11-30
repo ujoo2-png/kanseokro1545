@@ -236,6 +236,16 @@ const Store = {
     return this._resetData()
   },
 
+  /** 로그인 전 사용자 캐시만 복원 (Supabase 조회/업로드 없음) — Auth 비밀번호가 다른 구계정 폴백용 */
+  async loadLocalUsers() {
+    if (!this._data) this._data = this._resetData()
+    if ((this._data.users || []).length) return this._data.users
+    const local = await this._readLocalData()
+    const users = (local && local.users) || []
+    this._data.users = users
+    return users
+  },
+
   async _loadTombstones() {
     const sb = getSupabase()
     if (!sb) return

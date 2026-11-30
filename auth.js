@@ -262,6 +262,11 @@ async function login(username, password) {
 
   // 2순위: Auth 미전환 계정용 로컬/원격 캐시 폴백
   if (!user) {
+    // v1.26에서 인증 전 Store.init()을 제거하면서 로컬 캐시가 비어 있을 수 있다.
+    // 로그인 직전에 사용자 캐시만 복원해 구계정 폴백을 복구한다.
+    if (!Store.getUsers().length) {
+      try { await Store.loadLocalUsers() } catch (e) { /* 캐시 없으면 무시 */ }
+    }
     const matches = (Store.getUsers() || []).filter(u => String(u.username || '').trim().toLowerCase() === unameLower)
     if (!matches.length) {
       const remote = await fetchRemoteUsers(uname)
