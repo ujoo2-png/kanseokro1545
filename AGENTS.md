@@ -33,3 +33,35 @@
 
 - **바탕화면 = Windows 데스크톱**: `/mnt/c/Users/user/Desktop/` 이다. (`~/Desktop`은 사용자가 안 보므로 사용하지 않는다)
 - zip 생성 시 경로: `/mnt/c/Users/user/Desktop/kanseokro1545_v{버전}.zip`
+
+# Auth / Login / Performance Lessons (2026-04 incident)
+
+## 증상-원인 매핑
+- **`/auth/v1/token?grant_type=password` 400 invalid_credentials 반복**: Supabase Auth 비밀번호와 앱 계정 비밀번호 불일치. `app_resolve_email` 200이어도 Auth 비밀번호가 다르면 실패한다.
+- **Auth도 폴백도 둘 다 실패**: v1.26 버그로 Auth 로그인/비밀번호 변경 성공 시 `users.password_hash`를 `null`로 덮어씀. 원격 `password_hash`가 null이고 로컬 캐시도 비어 있으면 폴백 불가.
+- **로그인 후 첫 화면 느림**: `Store.init()` 중복 호출, 15개 테이블 직렬 `select *`, 첨부파일(`file_data`) 전체 로드, 로드 직후 전체 테이블 재upsert가 결합된 문제.
+
+## 인증 구조 원칙
+- **이중 경로 유지**: Supabase Auth 성공 경로와 앱 로컬 PBKDF2(`users.password_hash`) 폴백 경로를 모두 살아 있게 유지한다. 한쪽 성공이 다른 쪽 자격을 지우면 안 된다.
+- **Auth 성공 시 해시 재생성**: `rpcProfile()`은 `password_hash`를 반환하지 않는다. Auth 로그인 성공 시 입력한 비밀번호로 `hashPw()`를 다시 만들어 `Store.updateUser()`로 저장한다. 기존 로컬 레코드와 병합할 때 `passwordHash`를 보존한다.
+- **비밀번호 변경 시 해시 보존**: 관리자 변경/사용자 변경/초기화 승인 모두 `authDone ? null : hash` 금지. 항상 `passwordHash = await hashPw(...)`를 저장한다. `app_set_password` RPC 실패(PGRST202/세션 없음) 시 로컬 해시 폴백으로 완료한다.
+- **로그인 전 전체 init 금지**: 인증 전에는 `Store.loadLocalUsers()`만 수행해 폴백 캐시를 복원한다. 원격 15개 테이블 로드는 로그인 확인 후 `Store.init()` 1회만.
+
+## 성능 구조 원칙
+- **경량 필드 조회**: `contracts/documents/notices`는 `LIGHT_FIELDS`로 조회하고 `file_data`는 제외한다. 미리보기 시 `fetchFileData(table, id)`로 개별 조회.
+- **fileData 업로드 규칙**: `fileData`는 변경 감지 스냅샷에서 제외한다. 파일 추가/삭제 시 `update*()`에서 `this._queueSync(table, id)`를 명시 호출한다. 로컬 캐시의 `fileData`를 원격 빈 필드로 보고 재업로드하지 않는다.
+- **변경 행만 upsert**: `_pendingSync` + `_stampUpdatedAt()` 스냅샷으로 변경된 행만 전송한다. 성공한 테이블만 큐에서 제거해 실패 건 재시도.
+- **병렬 조회**: 15개 테이블은 `Promise.all`로 병렬 조회한다.
+
+## 복구/운영 체크리스트
+- Auth 비밀번호 불일치가 의심되면 SQL Editor에서 `auth.users.encrypted_password`를 임시 비밀번호로 맞추고, 로그인 후 앱이 폴백 해시를 재생성하게 한다.
+- anon RLS 환경에서는 `users`를 직접 조회해 진단할 수 없다. 진단은 `rpc_resolve_email`, 브라우저 Network의 `/auth/v1/token` 응답, 배포된 JS의 fix 문자열 포함 여부로 한다.
+- 배포 확인은 `store.js`의 `APP_VERSION`과 핵심 fix 문자열(`loadLocalUsers`, `regenerated = await hashPw(password)`, `LIGHT_FIELDS`)로 한다. Ctrl+F5 캐시 무효화 후 확인.
+
+## 2026-12 새 기기 로그인 실패 (진단→수정)
+- **증상**: 승인된 계정이 기존 노트북에서는 로그인되지만 다른 기기/브라우저에서는 "아이디 또는 비밀번호가 일치하지 않습니다."(사용자 체감: 없는 아이디).
+- **재현(로컬 harness)**: 로컬 캐시 없음 + Supabase Auth `invalid_credentials` + anon이 `users` 테이블 직접 select 시 0행(RLS)인 상황을 vm으로 재현 → `login()`이 `{error:"아이디 또는 비밀번호가 일치하지 않습니다."}` 반환.
+- **Root cause**: `migration_v14`가 `users`를 `authenticated` 전용으로 잠근 뒤, `auth.js` 폴백이 `users` 테이블 직접 `ilike` 조회(`fetchRemoteUsers`)에 의존했다. 새 기기에는 로컬 IndexedDB/localStorage 캐시가 없고, Auth 비밀번호가 불일치/미전환이면 폴백에 필요한 `password_hash`를 얻지 못해 로그인 불가. `app_resolve_email`은 성공해도 비밀번호 검증 데이터가 없었다.
+- **수정**: `migration_v16.sql`에 `public.app_login_fallback(p_username)` SECURITY DEFINER RPC 추가(로그인 검증 최소 컬럼만 반환, anon/authenticated EXECUTE 허용). `auth.js`에 `rpcLoginFallback()` 추가하고 `fetchRemoteUsers()`가 RPC 우선 → 인증 세션 직접 조회로 폴백.
+- **검증**: 동일 harness에서 RPC fallback + 저장된 PBKDF2 해시로 로그인 성공(`ok:true, role:admin, status:active`) 확인. `app_resolve_email` GET은 200 유지.
+- **운영 주의**: 코드만 배포하면 안 되고 `migration_v16.sql`을 Supabase SQL Editor에서 실행해야 새 기기 로그인 복구가 실제 반영된다.

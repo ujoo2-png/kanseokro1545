@@ -17,9 +17,22 @@ async function rpcResolveEmail(username) {
   try {
     const sb = getSupabase()
     if (!sb) return null
-    const { data } = await sb.rpc('app_resolve_email', { p_username: username })
+    const { data, error } = await sb.rpc('app_resolve_email', { p_username: username })
+    if (error) return null
     return data && data[0] ? data[0].email : null
   } catch (e) { return null }
+}
+
+// 새 기기/캐시 없음 상황용 로그인 폴백 RPC (SECURITY DEFINER).
+// v14 RLS로 anon이 users 테이블을 직접 읽을 수 없으므로, 로그인 검증에 필요한 최소 행만 서버가 반환한다.
+async function rpcLoginFallback(username) {
+  try {
+    const sb = getSupabase()
+    if (!sb) return []
+    const { data, error } = await sb.rpc('app_login_fallback', { p_username: username })
+    if (error || !data) return []
+    return Store._toCamel(data)
+  } catch (e) { return [] }
 }
 
 async function rpcProfile() {
@@ -158,11 +171,16 @@ async function fetchRemoteUserById(id) {
 }
 
 async function fetchRemoteUsers(username) {
+  // 1순위: 로그인 전용 SECURITY DEFINER RPC (anon RLS에서도 동작)
+  const viaRpc = await rpcLoginFallback(username)
+  if (viaRpc.length) return viaRpc
+  // 2순위: 인증된 세션에서만 가능한 직접 조회 (하위 호환)
   try {
     const sb = getSupabase()
     if (!sb) return []
-    const { data } = await sb.from('users').select(USER_SAFE_FIELDS).ilike('username', username)
-    return data ? Store._toCamel(data) : []
+    const { data, error } = await sb.from('users').select(USER_SAFE_FIELDS).ilike('username', username)
+    if (error || !data) return []
+    return Store._toCamel(data)
   } catch (e) { return [] }
 }
 
