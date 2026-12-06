@@ -371,8 +371,16 @@ async function changeMyPassword() {
   if (newPw !== newPw2) { msg.textContent = '새 비밀번호가 일치하지 않습니다.'; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
   const r = await Store.changePassword(currentUser.id, cur, newPw)
   if (r.error) { msg.textContent = r.error; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
+  let extra = ''
+  // 새 브라우저/기기에서도 동일 비밀번호로 로그인되도록 Supabase Auth 비밀번호 동기화(best-effort)
+  try {
+    if (typeof adminResetAuthPassword === 'function') {
+      const sync = await adminResetAuthPassword(currentUser, newPw)
+      if (!sync || !sync.ok) extra = ' (주의: Supabase Auth 동기화 미완료 - Vercel SUPABASE_SERVICE_ROLE_KEY 설정 필요. 현재 기기 로그인은 유지됩니다.)'
+    }
+  } catch (e) { extra = ' (주의: Supabase Auth 동기화 확인 실패)' }
   Store.addNotification({ type: 'password_changed', text: `${currentUser.name}님이 비밀번호를 변경했습니다.`, createdAt: new Date().toISOString() })
-  msg.textContent = '비밀번호가 변경되었습니다.'; msg.style.color = '#2d5427'; msg.style.display = 'block'
+  msg.textContent = '비밀번호가 변경되었습니다.' + extra; msg.style.color = extra ? '#b45309' : '#2d5427'; msg.style.display = 'block'
   document.getElementById('prof-pw-cur').value = ''
   document.getElementById('prof-pw-new').value = ''
   document.getElementById('prof-pw-new2').value = ''
@@ -995,10 +1003,14 @@ function renderPasswordResetRequests() {
 }
 
 async function approveResetRequest(id) {
-  const tempPw = await Store.approvePasswordResetRequest(id)
+  const result = await Store.approvePasswordResetRequest(id)
+  const tempPw = typeof result === 'string' ? result : result?.tempPw
   if (tempPw) {
     renderPasswordResetRequests()
     renderDashAlerts()
+    if (result && result.authSyncError) {
+      alert('임시 비밀번호는 생성됐지만 Supabase Auth 동기화에 실패했습니다.\n' + result.authSyncError + '\n\n새 브라우저/기기 로그인까지 보장하려면 Vercel 환경변수(SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL) 설정 후 다시 초기화하거나 사용자가 비밀번호를 변경하세요.')
+    }
   }
 }
 
@@ -1017,12 +1029,12 @@ function toggleKeepAlive(on) {
   const slider = document.getElementById('keepalive-slider')
   if (on) {
     slider.style.background = '#7C3AED'
-    status.textContent = '🟢 실행 중 — 6일마다 Supabase 자동 접속'
+    status.textContent = '🟢 실행 중 — 6일마다 Supabase 자동 접속(브라우저 보조)'
     _doKeepAlive()
     _keepAliveTimer = setInterval(_doKeepAlive, 6 * 24 * 60 * 60 * 1000)
   } else {
     slider.style.background = '#ccc'
-    status.textContent = '⏹ 중지됨'
+    status.textContent = '⏹ 브라우저 자동 접속 중지됨 (서버 자동 접속은 GitHub Actions가 담당)'
     if (_keepAliveTimer) { clearInterval(_keepAliveTimer); _keepAliveTimer = null }
   }
 }
@@ -1031,9 +1043,15 @@ async function _doKeepAlive() {
   try {
     const sb = getSupabase()
     if (!sb) return
-    await sb.auth.getSession()
+    // auth 세션 호출 대신 최소 부하 DB 조회 1건 (서버 워크플로와 동일한 성격)
+    const { error } = await sb.from('users').select('id').limit(1)
     const status = document.getElementById('keepalive-status')
-    if (status) status.textContent = '🟢 실행 중 — 마지막 접속: ' + new Date().toLocaleTimeString('ko-KR')
+    if (status) {
+      const now = new Date().toLocaleString('ko-KR')
+      status.textContent = error
+        ? ('⚠️ 접속 확인 실패: ' + error.message)
+        : ('🟢 실행 중 — 마지막 접속: ' + now)
+    }
   } catch (e) {
     console.warn('Keep-alive error:', e)
   }
@@ -1050,6 +1068,9 @@ function initKeepAlive() {
   if (saved) {
     _keepAliveTimer = setInterval(_doKeepAlive, 6 * 24 * 60 * 60 * 1000)
     _doKeepAlive()
+  } else {
+    const status = document.getElementById('keepalive-status')
+    if (status) status.textContent = '⏹ 브라우저 자동 접속 중지됨 (서버 자동 접속은 GitHub Actions가 담당)'
   }
 }
 

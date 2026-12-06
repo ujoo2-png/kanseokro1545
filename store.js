@@ -3,7 +3,7 @@
  * 간석로1545 관리자 시스템 v1.17.2
  * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.29.0'
+const APP_VERSION = 'v1.30.0'
 
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
@@ -551,6 +551,7 @@ const Store = {
     req.tempPassword = tempPw
     req.resolvedAt = new Date().toISOString()
     const user = this.findUserByUsername(req.username)
+    let authSyncError = null
     if (user) {
       let authDone = false
       try {
@@ -563,11 +564,17 @@ const Store = {
           }
         }
       } catch (e) { /* RPC 미배포/세션 없음 → 로컬 해시로 처리 */ }
+      // 서버리스(서비스 롤) 경로로 Supabase Auth 비밀번호도 동기화 시도 (새 브라우저 로그인 보장)
+      if (!authDone && typeof adminResetAuthPassword === 'function') {
+        const r = await adminResetAuthPassword(user, tempPw)
+        authDone = !!(r && r.ok)
+        if (!authDone) authSyncError = (r && r.error) || 'Auth 비밀번호 동기화 실패'
+      }
       // Auth RPC 성공 여부와 무관하게 폴백 해시를 항상 저장한다.
       this.updateUser(user.id, { passwordHash: await hashPw(tempPw), password: null, mustChangePassword: true })
     }
     this.save()
-    return tempPw
+    return { tempPw, authSyncError }
   },
   /** 비밀번호 초기화 요청 거절 */
   rejectPasswordResetRequest(id) {

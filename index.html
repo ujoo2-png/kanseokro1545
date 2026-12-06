@@ -563,12 +563,17 @@
               <div style="padding:20px;max-width:520px">
                 <p style="font-size:13px;color:#555;line-height:1.7">
                   Supabase 무료 요금제는 <strong>7일 동안 API 요청이 없으면 자동으로 일시중지</strong>됩니다.<br>
-                  아래 기능을 켜면 일정 간격으로 Supabase에 자동 접속하여 중단을 방지합니다.
+                  <strong>기본 권장:</strong> GitHub Actions 서버 워크플로(<code>.github/workflows/supabase-keepalive.yml</code>)가
+                  <strong>6일마다(UTC 00:00)</strong> 최소 부하 조회 1건(<code>GET /rest/v1/users?select=id&amp;limit=1</code>)을 자동 호출합니다.
+                  브라우저를 닫아도 동작하며, 수동 실행(<code>workflow_dispatch</code>)도 가능합니다.
+                </p>
+                <p style="font-size:12px;color:#777;line-height:1.7;margin-top:8px">
+                  아래 토글은 <strong>브라우저 보조 접속</strong>입니다. 켜져 있으면 로그인된 브라우저가 열려 있는 동안 같은 성격의 가벼운 DB 조회를 6일 간격으로 보냅니다.
                 </p>
                 <div style="display:flex;align-items:center;gap:12px;margin:20px 0;padding:16px;background:#f8f6ff;border-radius:12px">
                   <div style="flex:1">
-                    <div style="font-weight:600;font-size:14px">자동 접속 유지</div>
-                    <div style="font-size:12px;color:#888;margin-top:2px">6일마다 Supabase에 자동으로 접속합니다</div>
+                    <div style="font-weight:600;font-size:14px">브라우저 보조 자동 접속</div>
+                    <div style="font-size:12px;color:#888;margin-top:2px">브라우저가 열려 있을 때만 6일마다 가벼운 DB 조회 1건을 보냅니다</div>
                   </div>
                   <label style="position:relative;display:inline-block;width:48px;height:26px;cursor:pointer">
                     <input type="checkbox" id="keepalive-toggle" onchange="toggleKeepAlive(this.checked)" style="opacity:0;width:0;height:0">

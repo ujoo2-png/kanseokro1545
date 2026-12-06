@@ -35,6 +35,48 @@ async function rpcLoginFallback(username) {
   } catch (e) { return [] }
 }
 
+// 로컬 폴백 로그인 성공 시 Supabase Auth 비밀번호를 동일 비밀번호로 동기화 시도.
+// 새 브라우저/기기에서 Auth 직접 로그인이 가능해지도록 한다.
+async function syncAuthPasswordAfterFallback(username, password) {
+  try {
+    const res = await fetch('/api/admin-reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sync_after_fallback', username, password })
+    })
+    if (!res.ok) return { ok: false, status: res.status }
+    return await res.json().catch(() => ({ ok: true }))
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+}
+
+// 관리자 세션으로 대상 계정의 Auth 비밀번호를 강제 동기화 (비밀번호 초기화/관리자 변경용)
+async function adminResetAuthPassword(target, newPassword) {
+  try {
+    const sb = getSupabase()
+    const { data: { session } } = sb ? await sb.auth.getSession() : { data: { session: null } }
+    const headers = { 'Content-Type': 'application/json' }
+    if (session?.access_token) headers.Authorization = 'Bearer ' + session.access_token
+    const res = await fetch('/api/admin-reset-password', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'admin_reset',
+        username: target.username,
+        authId: target.authId || target.auth_id || null,
+        email: target.email || null,
+        newPassword,
+      })
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) return { ok: false, error: body.error || ('HTTP ' + res.status) }
+    return body
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+}
+
 async function rpcProfile() {
   try {
     const sb = getSupabase()
@@ -295,6 +337,7 @@ async function login(username, password) {
   }
 
   // 2순위: Auth 미전환 계정용 로컬/원격 캐시 폴백
+  let fallbackAuthed = false
   if (!user) {
     // v1.26에서 인증 전 Store.init()을 제거하면서 로컬 캐시가 비어 있을 수 있다.
     // 로그인 직전에 사용자 캐시만 복원해 구계정 폴백을 복구한다.
@@ -314,7 +357,7 @@ async function login(username, password) {
     const active = matches.filter(u => u.status === 'active')
     const pool = active.length ? active : matches
     for (const candidate of pool) {
-      if (await verifyPw(password, candidate.passwordHash || candidate.password)) { user = candidate; break }
+      if (await verifyPw(password, candidate.passwordHash || candidate.password)) { user = candidate; fallbackAuthed = true; break }
     }
   }
 
@@ -330,10 +373,32 @@ async function login(username, password) {
   if (user.password && !user.passwordHash) {
     Store.updateUser(user.id, { passwordHash: await hashPw(password), password: null })
   }
+  let authSyncWarning = null
+  if (fallbackAuthed && !sbSession) {
+    // 로컬 폴백으로만 성공한 경우: 새 브라우저/기기에서도 같은 비밀번호로 로그인되도록 Auth 비밀번호를 동기화한다.
+    const sync = await syncAuthPasswordAfterFallback(uname, password)
+    if (sync && sync.ok) {
+      try {
+        const sbAuth2 = getSbAuth()
+        const email2 = user.email || await rpcResolveEmail(uname)
+        if (sbAuth2 && email2) {
+          const { data } = await sbAuth2.signInWithPassword({ email: email2, password })
+          if (data?.session) {
+            sbSession = data.session
+            const profile = await rpcProfile().catch(() => null)
+            if (profile) user = { ...user, ...profile, passwordHash: user.passwordHash }
+          }
+        }
+      } catch (e) { /* 동기화는 best-effort, 로컬 로그인은 유지 */ }
+    } else {
+      authSyncWarning = '현재 기기 로그인은 성공했지만 Supabase Auth 비밀번호 자동 동기화는 완료되지 않았습니다. 새 브라우저/기기 로그인 문제를 막으려면 Vercel 환경변수(SUPABASE_SERVICE_ROLE_KEY) 설정 후 비밀번호를 한 번 더 변경해 주세요.'
+    }
+  }
+
   await logLoginAttempt(uname, 'success', user, sbSession ? 'supabase_auth' : 'local_fallback')
 
   setSession(user, sbSession)
-  return { ok: true, user, mustChangePassword: !!user.mustChangePassword }
+  return { ok: true, user, mustChangePassword: !!user.mustChangePassword, authSyncWarning }
 }
 
 async function logout() {
@@ -518,6 +583,9 @@ async function doLogin() {
   renderAll()
   updateStats()
   if (typeof initKeepAlive === 'function') initKeepAlive()
+  if (r.authSyncWarning) {
+    setTimeout(() => alert(r.authSyncWarning), 200)
+  }
   if (r.mustChangePassword) {
     setTimeout(() => showForcePasswordChange(), 300)
   } else {
