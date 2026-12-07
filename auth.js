@@ -24,6 +24,42 @@ async function rpcProfile() {
 
 // (로컬 비밀번호 해시/검증 제거: Supabase Auth 단일 인증)
 
+function getSession() {
+  try {
+    const raw = sessionStorage.getItem('kanseokro1545_session')
+    return raw ? JSON.parse(raw) : null
+  } catch (e) { return null }
+}
+
+function setSession(user, sbSession) {
+  if (user) {
+    currentUser = user
+    const safe = {
+      id: user.id,
+      username: user.username,
+      name: user.name,
+      role: user.role,
+      unitId: user.unitId ?? null,
+    }
+    try { sessionStorage.setItem('kanseokro1545_session', JSON.stringify(safe)) } catch (e) {}
+    if (sbSession?.refresh_token) {
+      try { sessionStorage.setItem('kanseokro1545_sb_refresh', String(sbSession.refresh_token)) } catch (e) {}
+    }
+  } else {
+    currentUser = null
+    try { sessionStorage.removeItem('kanseokro1545_session') } catch (e) {}
+    try { sessionStorage.removeItem('kanseokro1545_sb_refresh') } catch (e) {}
+  }
+  for (const fn of authListeners) {
+    try { fn(currentUser) } catch (e) { console.error('auth listener error:', e) }
+  }
+}
+
+function onAuthChange(fn) {
+  if (typeof fn === 'function') authListeners.push(fn)
+  return () => { authListeners = authListeners.filter(f => f !== fn) }
+}
+
 // 첫 실행 시 기본 관리자 계정 생성
 // 기본 admin 자동생성 제거 (Supabase Auth 단일 인증)
 

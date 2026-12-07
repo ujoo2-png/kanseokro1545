@@ -3,7 +3,7 @@
  * 간석로1545 관리자 시스템 v1.17.2
  * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.31.0'
+const APP_VERSION = 'v1.32.0'
 
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
