@@ -624,13 +624,25 @@
           <div id="tab-login-log" class="tab-content">
             <div class="card">
               <div class="card-header">
-                <h3>🕘 로그인 이력</h3>
-                <button class="btn btn-secondary" style="font-size:12px" onclick="renderLoginLog()">새로고침</button>
+                <h3>🕘 로그인 이력 / 보안 관제</h3>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <select id="login-log-result" onchange="renderLoginLog()" style="padding:6px 10px;border:1px solid #ddd;border-radius:6px;font-size:12px">
+                    <option value="">전체 결과</option>
+                    <option value="success">성공</option>
+                    <option value="fail">실패</option>
+                    <option value="suspicious">의심만</option>
+                  </select>
+                  <input id="login-log-q" placeholder="아이디/IP/국가 검색" oninput="renderLoginLog()" style="padding:6px 10px;border:1px solid #ddd;border-radius:6px;font-size:12px;width:180px">
+                  <button class="btn btn-secondary" style="font-size:12px" onclick="renderLoginLog()">새로고침</button>
+                </div>
               </div>
-              <table>
-                <thead><tr><th>일시</th><th>아이디</th><th>결과</th><th>사유</th><th>접속 환경</th></tr></thead>
-                <tbody id="login-log-tbody"><tr><td colspan="5">불러오는 중...</td></tr></tbody>
-              </table>
+              <div style="padding:10px 14px;font-size:12px;color:#666;border-bottom:1px solid #eee;line-height:1.6">
+                실패 다발(15분 내 5회+), 신규 IP/기기, 해외/비정상 접속을 강조합니다. 관리자/매니저 성공 로그인, 연속 실패(5회+), 신규 IP/기기 로그인은 환경변수 설정 시 서버 알림이 발송됩니다.
+              </div>
+              <div class="table-wrap"><table>
+                <thead><tr><th>일시</th><th>아이디</th><th>결과</th><th>IP</th><th>국가</th><th>사유/위험</th><th>접속 환경</th></tr></thead>
+                <tbody id="login-log-tbody"><tr><td colspan="7">불러오는 중...</td></tr></tbody>
+              </table></div>
             </div>
           </div>
         </div>

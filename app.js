@@ -183,7 +183,8 @@ async function init() {
   // 인증 전에는 전체 Store 초기화(원격 15개 조회)를 하지 않는다.
   // 다만 로그인 폴백용 사용자 캐시만 로컬에서 복원해 구계정 로그인을 유지한다.
   if (!Store._data) Store._data = Store._resetData()
-  await Store.loadLocalUsers()
+  // 보안: 로컬 사용자/해시 캐시 복원 금지 (Supabase Auth 단일 인증)
+  try { localStorage.removeItem('kanseokro1545_users') } catch(e) {}
   setupNavigation()
   setupDraggableModal()
   setupSidebar()
@@ -199,7 +200,6 @@ async function init() {
   // 로그인 세션이 확인된 뒤 단 한 번만 데이터 로드
   await Store.init()
   Store.expireOldContracts()
-  if (typeof ensureAdmin === 'function') await ensureAdmin()
   restorePageState()
   const activePage = document.querySelector('#nav a.active')
   if (activePage) {
@@ -928,33 +928,76 @@ function switchSettingsTab(tabId) {
 async function renderLoginLog() {
   const el = document.getElementById('login-log-tbody')
   if (!el) return
-  if (!currentUser || currentUser.role !== 'admin') {
-    el.innerHTML = '<tr><td colspan="5">관리자만 확인할 수 있습니다.</td></tr>'
+  if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
+    el.innerHTML = '<tr><td colspan="7">관리자만 확인할 수 있습니다.</td></tr>'
     return
   }
   try {
     const sb = getSupabase()
     if (!sb) throw new Error('Supabase 연결이 없습니다.')
-    const { data, error } = await sb.from('login_logs').select('*').order('created_at', { ascending: false }).limit(100)
+    const q = (document.getElementById('login-log-q')?.value || '').trim().toLowerCase()
+    const f = document.getElementById('login-log-result')?.value || ''
+    const { data, error } = await sb.from('login_logs').select('*').order('created_at', { ascending: false }).limit(200)
     if (error) throw error
-    if (!data || !data.length) {
-      el.innerHTML = '<tr><td colspan="5">기록이 없습니다.</td></tr>'
+    const rows = (data || []).filter(r => {
+      if (f === 'success' || f === 'fail') { if (r.result !== f) return false }
+      if (!q) return true
+      const hay = [r.username, r.ip, r.country, r.reason, r.user_agent, r.email].map(x => String(x||'').toLowerCase()).join(' ')
+      return hay.includes(q)
+    })
+
+    const ipSeen = new Set()
+    const failByKey = new Map()
+    const mark = new Map()
+    for (const r of rows.slice().reverse()) {
+      const ip = String(r.ip || '').trim()
+      const ua = String(r.user_agent || '').trim()
+      const key = String(r.username||'').toLowerCase() + '|' + ip
+      const tags = []
+      if (r.result === 'fail') {
+        const n = (failByKey.get(key) || 0) + 1
+        failByKey.set(key, n)
+        if (n >= 5) tags.push('실패 5회+')
+        if (String(r.reason||'').includes('bruteforce_blocked') || String(r.reason||'').includes('blocked')) tags.push('차단')
+      }
+      const country = String(r.country || '').toUpperCase()
+      if (country && country !== 'KR' && country !== '-') tags.push('해외')
+      const ipUa = ip + '|' + ua
+      if (ip && !ipSeen.has(ipUa)) {
+        if (ipSeen.size > 0 && r.result === 'success') tags.push('신규IP/기기')
+        ipSeen.add(ipUa)
+      }
+      mark.set(r.id || (r.created_at + key + ua), tags)
+    }
+
+    let decorated = rows.map(r => {
+      const key = r.id || (r.created_at + String(r.username||'').toLowerCase() + '|' + String(r.ip||'').trim() + String(r.user_agent||''))
+      return { ...r, _suspicious: mark.get(key) || [] }
+    })
+    if (f === 'suspicious') decorated = decorated.filter(r => r._suspicious.length)
+
+    if (!decorated.length) {
+      el.innerHTML = '<tr><td colspan="7">기록이 없습니다.</td></tr>'
       return
     }
     const label = { success: '성공', fail: '실패' }
-    el.innerHTML = data.map(r => `<tr>
-      <td>${esc(String(r.created_at || '').slice(0, 19).replace('T', ' '))}</td>
-      <td>${esc(r.username || '')}</td>
-      <td style="color:${r.result === 'success' ? '#2d5427' : '#c62828'};font-weight:600">${esc(label[r.result] || r.result)}</td>
-      <td>${esc(r.reason || '-')}</td>
-      <td style="font-size:11px;color:#888">${esc(String(r.user_agent || '').slice(0, 40))}</td>
-    </tr>`).join('')
+    el.innerHTML = decorated.map(r => {
+      const susp = r._suspicious.length ? r._suspicious.map(t => '<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 6px;border-radius:999px;font-size:10px;font-weight:700;background:#fff3e0;color:#c62828;border:1px solid #ffccbc">' + esc(t) + '</span>').join('') : '<span style="color:#999">-</span>'
+      const rowStyle = r._suspicious.length ? ' style="background:#fff8f7"' : ''
+      return '<tr' + rowStyle + '>' +
+        '<td>' + esc(String(r.created_at || '').slice(0, 19).replace('T', ' ')) + '</td>' +
+        '<td>' + esc(r.username || '') + '</td>' +
+        '<td style="color:' + (r.result === 'success' ? '#2d5427' : '#c62828') + ';font-weight:700">' + esc(label[r.result] || r.result || '-') + '</td>' +
+        '<td style="font-family:monospace;font-size:12px">' + esc(r.ip || '-') + '</td>' +
+        '<td>' + esc(r.country || '-') + '</td>' +
+        '<td>' + esc(r.reason || '-') + '<div style="margin-top:4px">' + susp + '</div></td>' +
+        '<td style="font-size:11px;color:#888;max-width:220px;white-space:normal;word-break:break-all">' + esc(String(r.user_agent || '').slice(0, 100)) + '</td>' +
+      '</tr>'
+    }).join('')
   } catch (e) {
-    el.innerHTML = `<tr><td colspan="5">조회 실패: ${esc(e.message)} — Supabase 인증 세션이 없으면 Dashboard → Authentication → Logs에서 확인하세요.</td></tr>`
+    el.innerHTML = '<tr><td colspan="7">조회 실패: ' + esc(e.message) + ' (로그인 이력은 서버 기록/RLS 정책에 따라 관리자 세션에서만 보일 수 있습니다)</td></tr>'
   }
 }
-
-let _resetReqFilter = 'all'
 
 function filterResetReqs(filter) {
   _resetReqFilter = filter

@@ -3,12 +3,13 @@
  * 간석로1545 관리자 시스템 v1.17.2
  * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.30.0'
+const APP_VERSION = 'v1.31.0'
 
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
 const IDB_VERSION = 1
-const USER_SAFE_FIELDS = 'id,username,name,email,phone,role,unit_id,status,created_at,auth_id,password_hash,must_change_password,last_password_change,updated_at,security_question'
+// password_hash는 클라이언트/로컬 캐시에 저장하지 않는다(보안).
+const USER_SAFE_FIELDS = 'id,username,name,email,phone,role,unit_id,status,created_at,auth_id,must_change_password,last_password_change,updated_at,security_question'
 
 // 초기 로드에서는 무거운 첨부파일(file_data)을 제외한다. 미리보기 열 때만 개별 요청한다.
 const LIGHT_FIELDS = {
@@ -238,12 +239,10 @@ const Store = {
 
   /** 로그인 전 사용자 캐시만 복원 (Supabase 조회/업로드 없음) — Auth 비밀번호가 다른 구계정 폴백용 */
   async loadLocalUsers() {
-    if (!this._data) this._data = this._resetData()
-    if ((this._data.users || []).length) return this._data.users
-    const local = await this._readLocalData()
-    const users = (local && local.users) || []
-    this._data.users = users
-    return users
+    // 보안: 사용자/해시 로컬 복원 금지
+    try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
+    if (this._data) this._data.users = []
+    return []
   },
 
   async _loadTombstones() {
@@ -268,16 +267,19 @@ const Store = {
   },
 
   async _migratePasswords() {
+    // 보안: 레거시 평문 비밀번호 필드만 제거(해시 생성/저장 안 함)
     for (const u of (this._data.users || [])) {
-      if (u.password && !u.passwordHash) {
-        try { u.passwordHash = await hashPw(atob(u.password)) } catch (e) { continue }
-        u.password = null
-      }
+      if (u.password) u.password = null
+      if (u.passwordHash) u.passwordHash = null
     }
   },
 
   async init() {
     const local = await this._readLocalData()
+    if (local && Array.isArray(local.users)) local.users = [] // 보안: 사용자 캐시 제거
+    try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
+    if (local && Array.isArray(local.users)) local.users = [] // 보안: 사용자 캐시 제거
+    try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
     this._data = this._resetData()
     this._pendingSync = {}
     await this._loadTombstones()
@@ -320,7 +322,7 @@ const Store = {
     for (const { table, remote } of loaded) {
       const skip = deletedIds[table] || []
       const merged = remote ? remote.filter(r => !skip.includes(r.id)) : []
-      const localRows = local && local[table] ? local[table] : []
+      const localRows = (table === 'users') ? [] : ((local && local[table]) ? local[table] : [])
       for (const l of localRows) {
         if (skip.includes(l.id)) continue
         const idx = merged.findIndex(x => x.id === l.id)
@@ -460,13 +462,16 @@ const Store = {
   save() {
     this._invalidateUnitMap()
     this._stampUpdatedAt()
+    // 보안: 다른 사용자 목록/비밀번호 해시/개인정보를 로컬 캐시에 남기지 않는다.
+    const cacheData = { ...this._data, users: [] }
+    try { localStorage.removeItem('kanseokro1545_users') } catch(e) {}
     // IndexedDB에 비동기로 저장 (백그라운드)
-    this._idbSet(this._key, this._data).catch(e => {
+    this._idbSet(this._key, cacheData).catch(e => {
       console.warn('IndexedDB save failed:', e)
     })
     // 동기적 localStorage 폴백 유지 (하위 호환성 + 즉시 로드용)
     try {
-      localStorage.setItem(this._key, JSON.stringify(this._data))
+      localStorage.setItem(this._key, JSON.stringify(cacheData))
     } catch (le) {
       // localStorage 실패는 무시 (IndexedDB가 주 저장소)
     }
@@ -485,7 +490,7 @@ const Store = {
       const items = ids && ids.length ? all.filter(x => ids.includes(x.id)) : []
       if (!items.length) continue
       const snake = this._toSnake(items)
-      if (table === 'users') snake.forEach(u => delete u.password)
+      if (table === 'users') snake.forEach(u => { delete u.password; delete u.password_hash; })
       try {
         await sb.from(this._sbTable(table)).upsert(snake, { onConflict: 'id' })
         delete pending[table] // 성공한 테이블만 큐에서 제거 → 실패 건은 다음 save()에서 재시도
@@ -570,8 +575,8 @@ const Store = {
         authDone = !!(r && r.ok)
         if (!authDone) authSyncError = (r && r.error) || 'Auth 비밀번호 동기화 실패'
       }
-      // Auth RPC 성공 여부와 무관하게 폴백 해시를 항상 저장한다.
-      this.updateUser(user.id, { passwordHash: await hashPw(tempPw), password: null, mustChangePassword: true })
+      // 보안: 비밀번호 해시는 로컬에 저장하지 않는다 (Supabase Auth 단일 인증)
+      this.updateUser(user.id, { passwordHash: null, password: null, mustChangePassword: true })
     }
     this.save()
     return { tempPw, authSyncError }
@@ -589,21 +594,16 @@ const Store = {
   async changePassword(userId, currentPw, newPw) {
     const user = (this._data.users || []).find(u => u.id === userId)
     if (!user) return { error: '사용자를 찾을 수 없습니다.' }
-    let authDone = false
     try {
       const sb = getSupabase()
-      if (sb && user.email) {
-        const { error: signError } = await sb.auth.signInWithPassword({ email: user.email, password: currentPw })
-        if (!signError) {
-          const { error } = await sb.auth.updateUser({ password: newPw })
-          if (error) return { error: error.message }
-          authDone = true
-        }
-      }
-    } catch (e) { /* Auth 미전환 계정은 로컬 해시로 처리 */ }
-    if (!authDone && !await verifyPw(currentPw, user.passwordHash || user.password)) return { error: '현재 비밀번호가 일치하지 않습니다.' }
-    // Auth 변경이 성공해도 로컬 PBKDF2 해시를 지우지 않는다. (이중 로그인 경로 유지)
-    this.updateUser(userId, { passwordHash: await hashPw(newPw), password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
+      if (!sb || !user.email) return { error: 'Supabase 인증 연결이 필요합니다.' }
+      const { error: signError } = await sb.auth.signInWithPassword({ email: user.email, password: currentPw })
+      if (signError) return { error: '현재 비밀번호가 일치하지 않습니다.' }
+      const { error } = await sb.auth.updateUser({ password: newPw })
+      if (error) return { error: error.message }
+    } catch (e) { return { error: e.message || '비밀번호 변경 실패' } }
+    // 보안: 비밀번호 해시는 로컬에 저장하지 않는다 (Supabase Auth 단일 인증)
+    this.updateUser(userId, { passwordHash: null, password: null, mustChangePassword: false, lastPasswordChange: new Date().toISOString() })
     return { ok: true }
   },
   /** 프로필 수정 */

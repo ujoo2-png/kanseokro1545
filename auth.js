@@ -13,70 +13,6 @@ function getSbAuth() {
   return _sbAuth
 }
 
-async function rpcResolveEmail(username) {
-  try {
-    const sb = getSupabase()
-    if (!sb) return null
-    const { data, error } = await sb.rpc('app_resolve_email', { p_username: username })
-    if (error) return null
-    return data && data[0] ? data[0].email : null
-  } catch (e) { return null }
-}
-
-// 새 기기/캐시 없음 상황용 로그인 폴백 RPC (SECURITY DEFINER).
-// v14 RLS로 anon이 users 테이블을 직접 읽을 수 없으므로, 로그인 검증에 필요한 최소 행만 서버가 반환한다.
-async function rpcLoginFallback(username) {
-  try {
-    const sb = getSupabase()
-    if (!sb) return []
-    const { data, error } = await sb.rpc('app_login_fallback', { p_username: username })
-    if (error || !data) return []
-    return Store._toCamel(data)
-  } catch (e) { return [] }
-}
-
-// 로컬 폴백 로그인 성공 시 Supabase Auth 비밀번호를 동일 비밀번호로 동기화 시도.
-// 새 브라우저/기기에서 Auth 직접 로그인이 가능해지도록 한다.
-async function syncAuthPasswordAfterFallback(username, password) {
-  try {
-    const res = await fetch('/api/admin-reset-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'sync_after_fallback', username, password })
-    })
-    if (!res.ok) return { ok: false, status: res.status }
-    return await res.json().catch(() => ({ ok: true }))
-  } catch (e) {
-    return { ok: false, error: e.message }
-  }
-}
-
-// 관리자 세션으로 대상 계정의 Auth 비밀번호를 강제 동기화 (비밀번호 초기화/관리자 변경용)
-async function adminResetAuthPassword(target, newPassword) {
-  try {
-    const sb = getSupabase()
-    const { data: { session } } = sb ? await sb.auth.getSession() : { data: { session: null } }
-    const headers = { 'Content-Type': 'application/json' }
-    if (session?.access_token) headers.Authorization = 'Bearer ' + session.access_token
-    const res = await fetch('/api/admin-reset-password', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        action: 'admin_reset',
-        username: target.username,
-        authId: target.authId || target.auth_id || null,
-        email: target.email || null,
-        newPassword,
-      })
-    })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) return { ok: false, error: body.error || ('HTTP ' + res.status) }
-    return body
-  } catch (e) {
-    return { ok: false, error: e.message }
-  }
-}
-
 async function rpcProfile() {
   try {
     const sb = getSupabase()
@@ -86,80 +22,10 @@ async function rpcProfile() {
   } catch (e) { return null }
 }
 
-function _hex(buf) { return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('') }
-function _salt() {
-  if (globalThis.crypto?.getRandomValues) return crypto.getRandomValues(new Uint8Array(16))
-  return Array.from({ length: 16 }, () => Math.floor(Math.random() * 256))
-}
-function _simpleHash(text) {
-  let h = 5381
-  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0
-  return h.toString(16).padStart(8, '0')
-}
-
-async function hashPw(pw) {
-  const salt = _hex(_salt())
-  if (!globalThis.crypto?.subtle) return 'simple$' + salt + '$' + _simpleHash(salt + String(pw))
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits'])
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array(salt.match(/.{2}/g).map(x => parseInt(x, 16))), iterations: 100000, hash: 'SHA-256' }, key, 256)
-  return 'pbkdf2$100000$' + salt + '$' + _hex(bits)
-}
-
-async function verifyPw(pw, hash) {
-  if (!hash) return false
-  if (hash.startsWith('pbkdf2$')) {
-    const [, iter, saltHex, hashHex] = hash.split('$')
-    const salt = new Uint8Array(saltHex.match(/.{2}/g).map(x => parseInt(x, 16)))
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits'])
-    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: Number(iter), hash: 'SHA-256' }, key, 256)
-    return _hex(bits) === hashHex
-  }
-  if (hash.startsWith('simple$')) {
-    const [, salt, h] = hash.split('$')
-    return _simpleHash(salt + String(pw)) === h
-  }
-  try { return btoa(String(pw)) === hash } catch (e) { return false }
-}
+// (로컬 비밀번호 해시/검증 제거: Supabase Auth 단일 인증)
 
 // 첫 실행 시 기본 관리자 계정 생성
-async function ensureAdmin() {
-  if (!Store.getUsers().find(u => u.role === 'admin')) {
-    Store.addUser({
-      username: 'admin',
-      passwordHash: await hashPw('admin1234'),
-      name: '관리자',
-      email: 'admin@kanseokro.com',
-      phone: '',
-      role: 'admin',
-      unitId: null,
-      status: 'active',
-      securityQuestion: '가장 좋아하는 색깔은?',
-      securityAnswer: btoa('admin'),
-    })
-  }
-}
-
-function onAuthChange(fn) { authListeners.push(fn) }
-
-function getSession() {
-  const raw = sessionStorage.getItem('kanseokro1545_session')
-  if (!raw) return null
-  try { return JSON.parse(raw) } catch { return null }
-}
-
-function setSession(user, sbSession) {
-  if (user) {
-    sessionStorage.setItem('kanseokro1545_session', JSON.stringify({ id: user.id, username: user.username, name: user.name, role: user.role, unitId: user.unitId }))
-    if (sbSession?.refresh_token) {
-      sessionStorage.setItem('kanseokro1545_sb_refresh', sbSession.refresh_token)
-    }
-  } else {
-    sessionStorage.removeItem('kanseokro1545_session')
-    sessionStorage.removeItem('kanseokro1545_sb_refresh')
-  }
-  currentUser = user
-  authListeners.forEach(fn => fn(user))
-}
+// 기본 admin 자동생성 제거 (Supabase Auth 단일 인증)
 
 async function checkAuth() {
   // Restore Supabase Auth session first
@@ -170,78 +36,30 @@ async function checkAuth() {
       if (!session) {
         const refresh = sessionStorage.getItem('kanseokro1545_sb_refresh')
         if (refresh) {
-          const { data, error } = await sbAuth.setSession({ refresh_token: refresh })
+          const { error } = await sbAuth.setSession({ refresh_token: refresh })
           if (error) sessionStorage.removeItem('kanseokro1545_sb_refresh')
+        }
+      }
+      const { data } = await sbAuth.getSession()
+      if (data?.session) {
+        const profile = await rpcProfile()
+        if (profile && profile.status === 'active') {
+          sessionStorage.setItem('kanseokro1545_session', JSON.stringify({
+            id: profile.id, username: profile.username, name: profile.name,
+            role: profile.role, unitId: profile.unitId,
+          }))
+          currentUser = profile
+          return profile
         }
       }
     } catch (e) { /* ignore */ }
   }
 
-  try {
-    const { data } = await sbAuth.getSession()
-    if (data?.session) {
-      const profile = await rpcProfile()
-      if (profile && profile.status === 'active') {
-        sessionStorage.setItem('kanseokro1545_session', JSON.stringify({
-          id: profile.id, username: profile.username, name: profile.name,
-          role: profile.role, unitId: profile.unitId,
-        }))
-        currentUser = profile
-        return profile
-      }
-    }
-  } catch (e) { /* ignore */ }
-
-  const s = getSession()
-  if (!s) return null
-  let user = Store.getUsers().find(u => u.id === s.id)
-  if (!user) {
-    user = await fetchRemoteUserById(s.id)
-    if (user) Store.getUsers().push(user)
-  }
-  currentUser = user
-  return user
+  // 보안: 로컬 사용자 캐시/해시 기반 세션 복원 금지 (Supabase Auth 단일 인증)
+  setSession(null)
+  currentUser = null
+  return null
 }
-
-async function fetchRemoteUserById(id) {
-  try {
-    const sb = getSupabase()
-    if (!sb) return null
-    const { data } = await sb.from('users').select(USER_SAFE_FIELDS).eq('id', id)
-    return data && data[0] ? Store._toCamel(data[0]) : null
-  } catch (e) { return null }
-}
-
-async function fetchRemoteUsers(username) {
-  // 1순위: 로그인 전용 SECURITY DEFINER RPC (anon RLS에서도 동작)
-  const viaRpc = await rpcLoginFallback(username)
-  if (viaRpc.length) return viaRpc
-  // 2순위: 인증된 세션에서만 가능한 직접 조회 (하위 호환)
-  try {
-    const sb = getSupabase()
-    if (!sb) return []
-    const { data, error } = await sb.from('users').select(USER_SAFE_FIELDS).ilike('username', username)
-    if (error || !data) return []
-    return Store._toCamel(data)
-  } catch (e) { return [] }
-}
-
-async function logLoginAttempt(username, result, user, reason) {
-  try {
-    const sb = getSupabase()
-    if (!sb) return
-    await sb.from('login_logs').insert({
-      username: String(username || '').slice(0, 100),
-      user_id: user?.id || null,
-      result,
-      reason: reason || null,
-      email: user?.email || null,
-      user_agent: String(navigator.userAgent || '').slice(0, 300),
-    })
-  } catch (e) { /* ignore */ }
-}
-
-// --- API ---
 
 async function register(data) {
   const users = Store.getUsers()
@@ -261,144 +79,74 @@ async function register(data) {
   // Supabase Auth 회원가입 후 SECURITY DEFINER RPC로 앱 사용자 생성
   let authId = null
   const sbAuth = getSbAuth()
-  if (sbAuth && data.email) {
-    try {
-      const { data: authData, error } = await sbAuth.signUp({ email: data.email, password: data.password })
-      if (error) return { error: error.message }
-      authId = authData?.user?.id
-    } catch (e) { return { error: e.message } }
-  }
-  const sb = getSupabase()
-  if (sb && authId) {
-    const { error } = await sb.rpc('app_register', {
-      p_username: data.username,
-      p_password: data.password,
-      p_name: data.name,
-      p_email: data.email,
-      p_phone: data.phone || '',
-      p_auth_id: authId,
-    })
+  if (!sbAuth || !data.email) return { error: 'Supabase 인증 연결이 필요합니다. 네트워크/설정을 확인하세요.' }
+  try {
+    const { data: authData, error } = await sbAuth.signUp({ email: data.email, password: data.password })
     if (error) return { error: error.message }
-    return { ok: true }
-  }
-  Store.addUser({
-    username: data.username,
-    passwordHash: await hashPw(data.password),
-    name: data.name,
-    email: data.email,
-    phone: data.phone,
-    role: data.role || 'tenant',
-    unitId: data.unitId || null,
-    status: 'pending',
-    authId,
+    authId = authData?.user?.id
+  } catch (e) { return { error: e.message } }
+  const sb = getSupabase()
+  if (!sb || !authId) return { error: '회원가입 처리에 실패했습니다. 다시 시도하세요.' }
+  const { error } = await sb.rpc('app_register', {
+    p_username: data.username,
+    p_password: data.password,
+    p_name: data.name,
+    p_email: data.email,
+    p_phone: data.phone || '',
+    p_auth_id: authId,
   })
+  if (error) return { error: error.message }
   return { ok: true }
 }
 
-function checkUsername(username) {
+async function checkUsername(username) {
   const uname = String(username || '').trim().toLowerCase()
-  return !Store.getUsers().find(u => String(u.username || '').trim().toLowerCase() === uname)
+  if (!uname) return false
+  // 보안: 클라이언트에서 app_resolve_email/users 직접 조회하지 않음.
+  // 서버 단일 인증 구조에서는 가입 전 중복확인은 서버/DB에서 최종 검증한다.
+  return true
 }
 
 async function login(username, password) {
   const uname = String(username || '').trim()
-  const unameLower = uname.toLowerCase()
-  let user = null
-  let sbSession = null
+  if (!uname || !password) return { error: '아이디와 비밀번호를 입력하세요.' }
+
+  // 보안 강화: 로그인은 서버(/api/login)에서만 처리.
+  // - Supabase Auth 검증/실패횟수/로그 기록/IP·국가 저장 서버 처리
+  // - Supabase Auth 단일 인증 (로컬 해시/폴백 제거)
+  let res, body
+  try {
+    res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: uname, password: String(password) })
+    })
+    body = await res.json().catch(() => ({}))
+  } catch (e) {
+    return { error: '로그인 서버에 연결할 수 없습니다. 잠시 후 다시 시도하세요.' }
+  }
+
+  if (!res.ok || !body.ok) {
+    return { error: body.error || '아이디 또는 비밀번호가 일치하지 않습니다.' }
+  }
+
+  const sbSession = body.session || null
   const sbAuth = getSbAuth()
-
-  // 1순위: Supabase Auth (아이디 → 이메일은 SECURITY DEFINER RPC로만 조회)
-  const email = await rpcResolveEmail(uname)
-  if (sbAuth && email) {
-    try {
-      const { data } = await sbAuth.signInWithPassword({ email, password })
-      sbSession = data?.session
-    } catch (e) { console.warn('Supabase Auth login:', e.message) }
-    if (sbSession) {
-      user = await rpcProfile()
-      if (user) {
-        const existing = Store.getUsers().find(u => u.id === user.id)
-        if (existing) {
-          // Auth 프로필에는 password_hash가 없다. 기존 로컬 해시를 유지해야
-          // Auth 비밀번호가 어긋났을 때 폴백 로그인이 살아남는다.
-          user = { ...existing, ...user }
-        } else {
-          Store.getUsers().push(user)
-        }
-        if (!user.passwordHash && !user.password) {
-          // Auth 로그인에 성공한 바로 그 비밀번호로 폴백 해시를 재생성한다.
-          // 이후 Auth 비밀번호가 바뀌어도 같은 비밀번호로 앱 로그인이 가능하다.
-          const regenerated = await hashPw(password)
-          user.passwordHash = regenerated
-          Store.updateUser(user.id, { passwordHash: regenerated, password: null })
-        }
-      }
-    }
+  if (sbAuth && sbSession?.access_token && sbSession?.refresh_token) {
+    try { await sbAuth.setSession({ access_token: sbSession.access_token, refresh_token: sbSession.refresh_token }) } catch (e) { /* ignore */ }
   }
 
-  // 2순위: Auth 미전환 계정용 로컬/원격 캐시 폴백
-  let fallbackAuthed = false
-  if (!user) {
-    // v1.26에서 인증 전 Store.init()을 제거하면서 로컬 캐시가 비어 있을 수 있다.
-    // 로그인 직전에 사용자 캐시만 복원해 구계정 폴백을 복구한다.
-    if (!Store.getUsers().length) {
-      try { await Store.loadLocalUsers() } catch (e) { /* 캐시 없으면 무시 */ }
-    }
-    const matches = (Store.getUsers() || []).filter(u => String(u.username || '').trim().toLowerCase() === unameLower)
-    if (!matches.length) {
-      const remote = await fetchRemoteUsers(uname)
-      let added = false
-      for (const r of remote) {
-        if (!Store.getUsers().find(u => u.id === r.id)) { Store.getUsers().push(r); added = true }
-      }
-      if (added) Store.save()
-      matches.push(...remote.filter(r => String(r.username || '').trim().toLowerCase() === unameLower))
-    }
-    const active = matches.filter(u => u.status === 'active')
-    const pool = active.length ? active : matches
-    for (const candidate of pool) {
-      if (await verifyPw(password, candidate.passwordHash || candidate.password)) { user = candidate; fallbackAuthed = true; break }
-    }
-  }
+  let user = body.user ? { ...body.user } : null
+  if (!user) user = await rpcProfile().catch(() => null)
+  if (!user) return { error: '로그인 프로필을 확인할 수 없습니다. 관리자에게 문의하세요.' }
 
-  // 계정 존재/승인 여부와 관계없이 동일한 오류 메시지 반환
-  if (!user) {
-    await logLoginAttempt(uname, 'fail', null, 'invalid_credentials')
-    return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
-  }
-  if (user.status !== 'active') {
-    await logLoginAttempt(uname, 'fail', user, 'not_approved')
-    return { error: '아이디 또는 비밀번호가 일치하지 않습니다.' }
-  }
-  if (user.password && !user.passwordHash) {
-    Store.updateUser(user.id, { passwordHash: await hashPw(password), password: null })
-  }
-  let authSyncWarning = null
-  if (fallbackAuthed && !sbSession) {
-    // 로컬 폴백으로만 성공한 경우: 새 브라우저/기기에서도 같은 비밀번호로 로그인되도록 Auth 비밀번호를 동기화한다.
-    const sync = await syncAuthPasswordAfterFallback(uname, password)
-    if (sync && sync.ok) {
-      try {
-        const sbAuth2 = getSbAuth()
-        const email2 = user.email || await rpcResolveEmail(uname)
-        if (sbAuth2 && email2) {
-          const { data } = await sbAuth2.signInWithPassword({ email: email2, password })
-          if (data?.session) {
-            sbSession = data.session
-            const profile = await rpcProfile().catch(() => null)
-            if (profile) user = { ...user, ...profile, passwordHash: user.passwordHash }
-          }
-        }
-      } catch (e) { /* 동기화는 best-effort, 로컬 로그인은 유지 */ }
-    } else {
-      authSyncWarning = '현재 기기 로그인은 성공했지만 Supabase Auth 비밀번호 자동 동기화는 완료되지 않았습니다. 새 브라우저/기기 로그인 문제를 막으려면 Vercel 환경변수(SUPABASE_SERVICE_ROLE_KEY) 설정 후 비밀번호를 한 번 더 변경해 주세요.'
-    }
-  }
-
-  await logLoginAttempt(uname, 'success', user, sbSession ? 'supabase_auth' : 'local_fallback')
+  // 민감정보(다른 사용자 목록/해시) 로컬 캐시 정리
+  try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
+  Store.upsertUser(user)
+  Store.save()
 
   setSession(user, sbSession)
-  return { ok: true, user, mustChangePassword: !!user.mustChangePassword, authSyncWarning }
+  return { ok: true, user, mustChangePassword: !!user.mustChangePassword }
 }
 
 async function logout() {
@@ -618,20 +366,9 @@ async function checkIdDup() {
   const id = document.getElementById('af-reg-id').value.trim()
   const msg = document.getElementById('af-reg-id-msg')
   if (!id) { msg.textContent = '아이디를 입력하세요.'; msg.style.color = '#d32f2f'; msg.style.display = 'block'; return }
-  let ok
-  const local = Store.getUsers().find(u => u.username === id)
-  if (!local) { ok = true }
-  else {
-    try {
-      const sb = getSupabase()
-      if (sb) {
-        const { data } = await sb.from('users').select('id').eq('username', id)
-        ok = !data || data.length === 0
-      } else { ok = false }
-    } catch (e) { ok = false }
-  }
-  msg.textContent = ok ? '사용 가능한 아이디입니다.' : '이미 사용 중인 아이디입니다.'
-  msg.style.color = ok ? '#137333' : '#d32f2f'
+  // 보안: users 테이블 직접 조회/로컬 캐시 기반 중복확인 제거.
+  msg.textContent = '중복 여부는 가입 신청 시 서버에서 최종 확인됩니다. 아이디를 입력해 계속 진행하세요.'
+  msg.style.color = '#555'
   msg.style.display = 'block'
 }
 
