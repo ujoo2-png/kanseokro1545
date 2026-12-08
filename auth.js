@@ -178,8 +178,8 @@ async function login(username, password) {
 
   // 민감정보(다른 사용자 목록/해시) 로컬 캐시 정리
   try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
-  Store.upsertUser(user)
-  Store.save()
+  if (typeof Store.upsertUser === 'function') Store.upsertUser(user)
+  if (typeof Store.save === 'function') Store.save()
 
   setSession(user, sbSession)
   return { ok: true, user, mustChangePassword: !!user.mustChangePassword }
