@@ -957,7 +957,7 @@ async function renderLoginLog() {
       if (r.result === 'fail') {
         const n = (failByKey.get(key) || 0) + 1
         failByKey.set(key, n)
-        if (n >= 5) tags.push('실패 5회+')
+        if (n >= 5) tags.push('실패 5회+(5분 차단)')
         if (String(r.reason||'').includes('bruteforce_blocked') || String(r.reason||'').includes('blocked')) tags.push('차단')
       }
       const country = String(r.country || '').toUpperCase()

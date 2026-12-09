@@ -3,7 +3,7 @@
 // Required env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 // Optional env: SUPABASE_ANON_KEY, LOGIN_ALERT_WEBHOOK_URL, LOGIN_ALERT_EMAIL, LOGIN_ALERT_FROM
 
-const WINDOW_MIN = 15;
+const WINDOW_MIN = 5;
 const MAX_FAILS = 5;
 
 function json(res, status, body) {
@@ -59,7 +59,7 @@ async function recentFailures(serviceKey, username, ip) {
 }
 function remainingMinutes(rows) {
   if (rows.length < MAX_FAILS) return 0;
-  // block until 15min after the MAX_FAILS-th most recent failure (index MAX_FAILS-1 in desc)
+  // block until WINDOW_MIN after the MAX_FAILS-th most recent failure (index MAX_FAILS-1 in desc)
   const ref = rows[Math.min(rows.length, MAX_FAILS) - 1] || rows[rows.length - 1];
   const until = new Date(ref.created_at).getTime() + WINDOW_MIN * 60 * 1000;
   const remMs = until - Date.now();
@@ -110,27 +110,39 @@ module.exports = async function handler(req, res) {
   if (!username || !password) return json(res, 400, { error: '아이디와 비밀번호를 입력하세요.' });
 
   try {
-    // 1) 브루트포스 차단 (동일 아이디 또는 IP, 최근 15분 실패 5회 이상)
+    // 1) 브루트포스 차단 (동일 아이디 또는 IP, 최근 WINDOW_MIN분 실패 MAX_FAILS회 이상)
     const failures = await recentFailures(serviceKey, username, ip);
     const rem = remainingMinutes(failures);
     if (rem > 0) {
       await writeLog(serviceKey, { username, result: 'fail', reason: 'bruteforce_blocked', ip: ip || null, country: country || null, user_agent: ua || null });
-      await sendAlert(`[로그인 차단] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 15분 실패 ${failures.length}회로 차단(남은 ${rem}분)`);
-      return json(res, 429, { error: `로그인 시도가 일시 차단되었습니다. ${rem}분 후 다시 시도하세요.`, blocked: true, remainingMinutes: rem });
+      await sendAlert(`[로그인 차단] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 ${WINDOW_MIN}분 실패 ${failures.length}/${MAX_FAILS}회로 차단(남은 ${rem}분)`);
+      return json(res, 429, { error: `로그인 실패 ${failures.length}회로 일시 차단되었습니다. ${rem}분 후 다시 시도하세요. (최대 ${MAX_FAILS}회)`, blocked: true, remainingMinutes: rem, failCount: failures.length, maxFails: MAX_FAILS });
     }
 
     // 2) 사용자 조회 (아이디 -> 이메일)
     const appUser = await findUserByUsername(serviceKey, username);
     if (!appUser || !appUser.email) {
       await writeLog(serviceKey, { username, result: 'fail', reason: 'user_not_found', ip: ip || null, country: country || null, user_agent: ua || null });
-      // 실패 횟수 재계산 후 5회 도달 알림
+      // 실패 횟수 재계산 후 차단/횟수 안내
       const failsAfter = await recentFailures(serviceKey, username, ip);
-      if (failsAfter.length >= MAX_FAILS) await sendAlert(`[연속 로그인 실패] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 15분 실패 ${failsAfter.length}회`);
-      return json(res, 401, { error: '아이디 또는 비밀번호가 일치하지 않습니다.' });
+      const blockedNow = failsAfter.length >= MAX_FAILS;
+      if (blockedNow) {
+        const remAfter = remainingMinutes(failsAfter) || WINDOW_MIN;
+        await sendAlert(`[연속 로그인 실패] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 ${WINDOW_MIN}분 실패 ${failsAfter.length}/${MAX_FAILS}회 (차단 ${remAfter}분)`);
+        return json(res, 429, { error: `로그인 실패 ${failsAfter.length}회로 일시 차단되었습니다. ${remAfter}분 후 다시 시도하세요. (최대 ${MAX_FAILS}회)`, blocked: true, remainingMinutes: remAfter, failCount: failsAfter.length, maxFails: MAX_FAILS });
+      }
+      return json(res, 401, { error: `아이디 또는 비밀번호가 일치하지 않습니다. (로그인 실패 ${failsAfter.length}/${MAX_FAILS}회)`, failCount: failsAfter.length, maxFails: MAX_FAILS });
     }
     if (appUser.status !== 'active') {
       await writeLog(serviceKey, { username, user_id: appUser.id, email: appUser.email, result: 'fail', reason: 'inactive_' + (appUser.status || 'unknown'), ip: ip || null, country: country || null, user_agent: ua || null });
-      return json(res, 403, { error: '아이디 또는 비밀번호가 일치하지 않습니다.' });
+      const failsAfter = await recentFailures(serviceKey, username, ip);
+      const blockedNow = failsAfter.length >= MAX_FAILS;
+      if (blockedNow) {
+        const remAfter = remainingMinutes(failsAfter) || WINDOW_MIN;
+        await sendAlert(`[연속 로그인 실패] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 ${WINDOW_MIN}분 실패 ${failsAfter.length}/${MAX_FAILS}회 (차단 ${remAfter}분)`);
+        return json(res, 429, { error: `로그인 실패 ${failsAfter.length}회로 일시 차단되었습니다. ${remAfter}분 후 다시 시도하세요. (최대 ${MAX_FAILS}회)`, blocked: true, remainingMinutes: remAfter, failCount: failsAfter.length, maxFails: MAX_FAILS });
+      }
+      return json(res, 403, { error: `아이디 또는 비밀번호가 일치하지 않습니다. (로그인 실패 ${failsAfter.length}/${MAX_FAILS}회)`, failCount: failsAfter.length, maxFails: MAX_FAILS });
     }
 
     // 3) Supabase Auth 검증
@@ -147,8 +159,13 @@ module.exports = async function handler(req, res) {
       const reason = authData?.error_description || authData?.msg || authData?.error || 'invalid_credentials';
       await writeLog(serviceKey, { username, user_id: appUser.id, email: appUser.email, result: 'fail', reason: String(reason).slice(0, 120), ip: ip || null, country: country || null, user_agent: ua || null });
       const failsAfter = await recentFailures(serviceKey, username, ip);
-      if (failsAfter.length >= MAX_FAILS) await sendAlert(`[연속 로그인 실패] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 15분 실패 ${failsAfter.length}회`);
-      return json(res, 401, { error: '아이디 또는 비밀번호가 일치하지 않습니다.' });
+      const blockedNow = failsAfter.length >= MAX_FAILS;
+      if (blockedNow) {
+        const remAfter = remainingMinutes(failsAfter) || WINDOW_MIN;
+        await sendAlert(`[연속 로그인 실패] 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} 최근 ${WINDOW_MIN}분 실패 ${failsAfter.length}/${MAX_FAILS}회 (차단 ${remAfter}분)`);
+        return json(res, 429, { error: `로그인 실패 ${failsAfter.length}회로 일시 차단되었습니다. ${remAfter}분 후 다시 시도하세요. (최대 ${MAX_FAILS}회)`, blocked: true, remainingMinutes: remAfter, failCount: failsAfter.length, maxFails: MAX_FAILS });
+      }
+      return json(res, 401, { error: `아이디 또는 비밀번호가 일치하지 않습니다. (로그인 실패 ${failsAfter.length}/${MAX_FAILS}회)`, failCount: failsAfter.length, maxFails: MAX_FAILS });
     }
 
     // 4) 성공: 신규 IP/기기 여부 확인 후 로그/알림
