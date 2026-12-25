@@ -3070,10 +3070,22 @@ function overdueBadge(days) {
 
 /* ===== 대시보드 확장 ===== */
 
+let _floor3dMode = false
+let _floor3dInst = null
+
+function toggleFloor3D() {
+  _floor3dMode = !_floor3dMode
+  const btn = document.getElementById('floor3d-toggle')
+  if (btn) btn.textContent = _floor3dMode ? '2D 보기' : '3D 보기'
+  renderDashFloorPlan()
+}
+
 function renderDashFloorPlan() {
   const el = document.getElementById('dash-floor-plan')
   const summaryEl = document.getElementById('dash-floor-summary')
   if (!el) return
+  if (_floor3dInst) { try { _floor3dInst.dispose() } catch (e) {} _floor3dInst = null }
+  el.style.padding = '16px'
 
   const units = Store.getUnits()
   if (!units.length) { el.innerHTML = '<span style="color:#888">등록된 세대가 없습니다.</span>'; return }
@@ -3155,6 +3167,7 @@ function renderDashFloorPlan() {
   }
 
   let totalActive = 0, totalVacant = 0, totalExpiring = 0, totalMaintenance = 0, totalUnmetered = 0
+  const units3d = []
 
   let html = '<div style="display:flex;gap:16px;align-items:flex-start">'
 
@@ -3182,6 +3195,7 @@ function renderDashFloorPlan() {
       if (s.unpaid > 0) tooltips.push(`미납: ${fmt(s.unpaid)} (${s.unpaidCount}건)`)
       if (s.unmetered) tooltips.push('⚠ 미검침')
       const tooltip = tooltips.join('\n') || unit.name
+      units3d.push({ name: unit.name, status: s.status, tooltip })
 
       html += `<div onclick="goToUnit('${esc(unit.name)}')" title="${esc(tooltip)}" style="
         background:${c.bg};
@@ -3212,6 +3226,22 @@ function renderDashFloorPlan() {
   html += '</div>'
 
   el.innerHTML = html
+
+  if (_floor3dMode && typeof Scene3D !== 'undefined' && Scene3D.mountFloorPlan) {
+    const host = document.createElement('div')
+    host.className = 'floor3d-host'
+    el.style.padding = '12px'
+    el.innerHTML = ''
+    el.appendChild(host)
+    const fallback = () => {
+      if (el.contains(host)) { el.style.padding = '16px'; el.innerHTML = html }
+    }
+    Scene3D.mountFloorPlan(host, units3d).then(inst => {
+      if (!inst) { fallback(); return }
+      if (!_floor3dMode || !el.contains(host)) { inst.dispose(); return }
+      _floor3dInst = inst
+    }).catch(fallback)
+  }
 
   const total = totalActive + totalVacant + totalExpiring + totalMaintenance
   const rate = total > 0 ? Math.round((totalActive / total) * 100) : 0

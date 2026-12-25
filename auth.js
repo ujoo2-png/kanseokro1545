@@ -221,40 +221,154 @@ function isTenant() { return currentUser && currentUser.role === 'tenant' }
 
 // --- UI ---
 
+let _authScene = null
+
 function showAuthModal(tab) {
   closeAuthModal()
   const page = document.createElement('div')
   page.id = 'auth-page'
   page.style.cssText = `
     position: fixed; inset: 0; z-index: 9999;
-    background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+    background: #f6f7f5;
     display: flex; align-items: center; justify-content: center;
-    overflow: hidden;
+    overflow: auto;
+    padding: 24px;
   `
-  // Animated floating orbs
-  const orbs = document.createElement('div')
-  orbs.innerHTML = `
-    <div style="position:absolute;width:400px;height:400px;border-radius:50%;background:radial-gradient(circle,rgba(124,58,237,.3) 0%,transparent 70%);top:-100px;left:-100px;animation:orbFloat 8s ease-in-out infinite"></div>
-    <div style="position:absolute;width:350px;height:350px;border-radius:50%;background:radial-gradient(circle,rgba(236,72,153,.25) 0%,transparent 70%);bottom:-80px;right:-80px;animation:orbFloat 10s ease-in-out infinite reverse"></div>
-    <div style="position:absolute;width:250px;height:250px;border-radius:50%;background:radial-gradient(circle,rgba(59,130,246,.2) 0%,transparent 70%);top:50%;left:50%;transform:translate(-50%,-50%);animation:orbFloat 12s ease-in-out infinite 2s"></div>
-    <style>
-      @keyframes orbFloat {
-        0%,100%{transform:translate(0,0) scale(1)}
-        33%{transform:translate(30px,-30px) scale(1.05)}
-        66%{transform:translate(-20px,20px) scale(.95)}
-      }
-    </style>`
-  page.appendChild(orbs)
-  // Subtle grid overlay
-  const grid = document.createElement('div')
-  grid.style.cssText = 'position:absolute;inset:0;pointer-events:none;opacity:.03'
-  grid.innerHTML = `<svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="lg" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0L0 0 0 40" fill="none" stroke="white" stroke-width=".5"/></pattern></defs><rect width="100%" height="100%" fill="url(#lg)"/></svg>`
-  page.appendChild(grid)
+  const scene = document.createElement('div')
+  scene.id = 'auth-scene'
+  page.appendChild(scene)
+
+  const card = document.createElement('div')
+  card.id = 'auth-card'
+  card.className = 'auth-card'
+  card.style.cssText = 'position:relative;z-index:1;width:440px;max-width:100%;'
+
+  page.appendChild(card)
   document.body.appendChild(page)
-  switchAuthTab(tab || 'login')
+  renderAuthTab(tab)
+  if (typeof Scene3D !== 'undefined' && Scene3D.mountAuth) {
+    Scene3D.mountAuth(scene).then(inst => {
+      if (document.getElementById('auth-page') !== page) { if (inst) inst.dispose(); return }
+      _authScene = inst
+    }).catch(() => {})
+  }
+}
+
+function renderAuthTab(tab) {
+  const card = document.getElementById('auth-card')
+  if (!card) return
+  const html = {
+    login: `
+      <div style="text-align:center;margin-bottom:28px">
+        <div class="auth-brand-mark">간</div>
+        <h1 class="auth-title">간석로1545</h1>
+        <p class="auth-subtitle">관리자 시스템 ${esc(Store.version)}</p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div>
+          <label class="auth-label" for="af-id">아이디</label>
+          <input id="af-id" class="auth-input" type="text" autocomplete="username" placeholder="아이디를 입력하세요" onkeydown="if(event.key==='Enter')document.getElementById('af-pw').focus()">
+        </div>
+        <div>
+          <label class="auth-label" for="af-pw">비밀번호</label>
+          <input id="af-pw" class="auth-input" type="password" autocomplete="current-password" placeholder="비밀번호를 입력하세요" onkeydown="if(event.key==='Enter')doLogin()">
+        </div>
+        <p id="af-err" class="auth-error" role="alert" aria-live="polite"></p>
+        <button onclick="doLogin()" id="af-login-btn" class="auth-primary" type="button">로그인</button>
+        <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:2px;gap:8px">
+          <a href="#" onclick="switchAuthTab('findId');return false" class="auth-link">아이디 찾기</a>
+          <a href="#" onclick="switchAuthTab('findpw');return false" class="auth-link">비밀번호 찾기</a>
+          <a href="#" onclick="switchAuthTab('register');return false" class="auth-link">회원가입</a>
+        </div>
+        <div class="auth-divider"></div>
+        <div style="text-align:center">
+          <a href="javascript:openTenantPage()" style="color:#667062;text-decoration:none;font-size:13px;display:inline-flex;align-items:center;gap:6px">세입자 모바일 접속 <span aria-hidden="true" style="color:#8a9486">→</span></a>
+        </div>
+      </div>`,
+    register: `
+      <div style="text-align:center;margin-bottom:24px">
+        <div class="auth-brand-mark" style="width:44px;height:44px;font-size:18px;margin-bottom:14px">간</div>
+        <h1 class="auth-title" style="font-size:22px">회원가입</h1>
+        <p class="auth-subtitle">가입 후 관리자 승인이 필요합니다.</p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div>
+          <label class="auth-label" for="af-reg-id">아이디 <span style="color:#c0352b">*</span></label>
+          <div style="display:flex;gap:8px">
+            <input id="af-reg-id" class="auth-input" type="text" autocomplete="username" placeholder="아이디" style="flex:1">
+            <button onclick="checkIdDup()" class="btn btn-secondary" type="button" style="white-space:nowrap">중복확인</button>
+          </div>
+          <div id="af-reg-id-msg" style="font-size:12px;margin-top:6px;min-height:16px;color:#667062"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div>
+            <label class="auth-label" for="af-reg-pw">비밀번호 <span style="color:#c0352b">*</span></label>
+            <input id="af-reg-pw" class="auth-input" type="password" autocomplete="new-password" placeholder="4자리 이상">
+          </div>
+          <div>
+            <label class="auth-label" for="af-reg-pw2">비밀번호 확인 <span style="color:#c0352b">*</span></label>
+            <input id="af-reg-pw2" class="auth-input" type="password" autocomplete="new-password" placeholder="다시 입력">
+          </div>
+        </div>
+        <div>
+          <label class="auth-label" for="af-reg-name">이름 <span style="color:#c0352b">*</span></label>
+          <input id="af-reg-name" class="auth-input" type="text" autocomplete="name" placeholder="실명">
+        </div>
+        <div>
+          <label class="auth-label" for="af-reg-email">이메일 <span style="color:#c0352b">*</span></label>
+          <input id="af-reg-email" class="auth-input" type="email" autocomplete="email" placeholder="email@example.com">
+        </div>
+        <div>
+          <label class="auth-label" for="af-reg-phone">연락처</label>
+          <input id="af-reg-phone" class="auth-input" type="text" autocomplete="tel" placeholder="010-0000-0000">
+        </div>
+        <p id="af-reg-err" class="auth-error" role="alert" aria-live="polite"></p>
+        <button onclick="doRegister()" class="auth-primary" type="button">가입 신청</button>
+        <div style="text-align:center;font-size:13px;margin-top:2px"><a href="#" onclick="switchAuthTab('login');return false" class="auth-link">로그인으로 돌아가기</a></div>
+      </div>`,
+    findId: `
+      <div style="text-align:center;margin-bottom:24px">
+        <div class="auth-brand-mark" style="width:44px;height:44px;font-size:18px;margin-bottom:14px">?</div>
+        <h1 class="auth-title" style="font-size:22px">아이디 찾기</h1>
+        <p class="auth-subtitle">가입 시 등록한 이메일을 입력하세요.</p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div>
+          <label class="auth-label" for="af-findid-email">이메일</label>
+          <input id="af-findid-email" class="auth-input" type="email" placeholder="email@example.com">
+        </div>
+        <button onclick="doFindId()" class="auth-primary" type="button">아이디 찾기</button>
+        <p id="af-findid-rs" class="auth-result" role="alert"></p>
+        <div style="text-align:center;font-size:13px"><a href="#" onclick="switchAuthTab('login');return false" class="auth-link">로그인으로 돌아가기</a></div>
+      </div>`,
+    findpw: `
+      <div style="text-align:center;margin-bottom:24px">
+        <div class="auth-brand-mark" style="width:44px;height:44px;font-size:18px;margin-bottom:14px">!</div>
+        <h1 class="auth-title" style="font-size:22px">비밀번호 찾기</h1>
+        <p class="auth-subtitle">가입 시 등록한 이름과 이메일을 입력하세요.</p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div>
+          <label class="auth-label" for="af-findpw-name">이름</label>
+          <input id="af-findpw-name" class="auth-input" type="text" placeholder="가입한 이름">
+        </div>
+        <div>
+          <label class="auth-label" for="af-findpw-email">이메일</label>
+          <input id="af-findpw-email" class="auth-input" type="email" placeholder="가입한 이메일">
+        </div>
+        <button onclick="doFindPw()" class="auth-primary" type="button">확인</button>
+        <p id="af-findpw-rs" class="auth-result" role="alert"></p>
+        <div style="text-align:center;font-size:13px"><a href="#" onclick="switchAuthTab('login');return false" class="auth-link">로그인으로 돌아가기</a></div>
+      </div>`,
+  }[tab]
+  if (!html) return
+  card.innerHTML = html
+  const first = card.querySelector('input')
+  if (first) setTimeout(() => first.focus(), 60)
 }
 
 function closeAuthModal(showApp) {
+  if (_authScene) { try { _authScene.dispose() } catch (e) {} _authScene = null }
   const el = document.getElementById('auth-page')
   if (el) el.remove()
   if (showApp) {
@@ -264,102 +378,39 @@ function closeAuthModal(showApp) {
 }
 
 function switchAuthTab(tab) {
-  const container = document.getElementById('auth-page')
-  if (!container) return
-  const html = {
-    login: `
-      <div style="background:rgba(255,255,255,.95);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:20px;padding:36px 32px 28px;width:380px;box-shadow:0 8px 40px rgba(0,0,0,.3),0 0 0 1px rgba(255,255,255,.1);max-height:90vh;overflow-y:auto">
-        <div style="text-align:center;margin-bottom:24px">
-          <div style="width:56px;height:56px;border-radius:16px;background:linear-gradient(135deg,#7C3AED,#EC4899);display:flex;align-items:center;justify-content:center;margin:0 auto 14px;font-size:28px;color:#fff;box-shadow:0 4px 16px rgba(124,58,237,.4)">K</div>
-          <h1 style="margin:0;font-size:20px;font-weight:700;color:#1a1a2e;letter-spacing:-.3px">간석로1545</h1>
-          <p style="margin:4px 0 0;font-size:11px;color:#999;letter-spacing:.5px">관리자 시스템 ${Store.version}</p>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <input id="af-id" type="text" placeholder="아이디" style="width:100%;padding:12px 14px;border:2px solid #e8e8ec;border-radius:12px;font-size:14px;outline:none;transition:border-color .2s;box-sizing:border-box" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'" onkeydown="if(event.key==='Enter') document.getElementById('af-pw').focus()">
-          <input id="af-pw" type="password" placeholder="비밀번호" style="width:100%;padding:12px 14px;border:2px solid #e8e8ec;border-radius:12px;font-size:14px;outline:none;transition:border-color .2s;box-sizing:border-box" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'" onkeydown="if(event.key==='Enter') doLogin()">
-          <button onclick="doLogin()" style="padding:12px;background:linear-gradient(135deg,#7C3AED,#EC4899);color:#fff;border:none;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;transition:transform .15s,box-shadow .15s;box-shadow:0 4px 16px rgba(124,58,237,.3)" onmouseover="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(124,58,237,.4)'" onmouseout="this.style.transform='';this.style.boxShadow='0 4px 16px rgba(124,58,237,.3)'" ontouchstart="">로그인</button>
-          <p id="af-err" style="color:#d32f2f;font-size:13px;margin:0;display:none;text-align:center;padding:4px 0"></p>
-          <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:6px">
-            <a href="#" onclick="switchAuthTab('register');return false" style="color:#7C3AED;text-decoration:none;font-weight:500">회원가입</a>
-            <span>
-              <a href="#" onclick="switchAuthTab('findId');return false" style="color:#7C3AED;text-decoration:none;font-weight:500">아이디찾기</a>
-              <span style="color:#ddd;margin:0 6px">|</span>
-              <a href="#" onclick="switchAuthTab('findPw');return false" style="color:#7C3AED;text-decoration:none;font-weight:500">비밀번호찾기</a>
-            </span>
-          </div>
-        </div>
-      </div>`,
-    register: `
-      <div style="background:rgba(255,255,255,.95);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:20px;padding:32px;width:420px;box-shadow:0 8px 40px rgba(0,0,0,.3),0 0 0 1px rgba(255,255,255,.1);max-height:90vh;overflow-y:auto">
-        <div style="text-align:center;margin-bottom:20px">
-          <div style="width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,#7C3AED,#EC4899);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-size:22px;color:#fff;box-shadow:0 4px 16px rgba(124,58,237,.4)">+</div>
-          <h2 style="margin:0;font-size:18px;font-weight:700;color:#1a1a2e;letter-spacing:-.3px">회원가입</h2>
-          <p style="margin:4px 0 0;font-size:12px;color:#999">관리자 승인 후 로그인이 가능합니다</p>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <div><label style="font-size:11px;font-weight:600;color:#666;margin-bottom:4px;display:block">아이디 *</label>
-            <div style="display:flex;gap:6px">
-              <input id="af-reg-id" type="text" style="flex:1;padding:10px 12px;border:2px solid #e8e8ec;border-radius:10px;font-size:14px;outline:none;transition:border-color .2s" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'">
-              <button onclick="checkIdDup()" style="padding:8px 12px;background:#f3f0ff;color:#7C3AED;border:1px solid #d4c8f0;border-radius:10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap">중복확인</button>
-            </div>
-            <p id="af-reg-id-msg" style="font-size:11px;margin:3px 0 0;display:none"></p>
-          </div>
-          <div><label style="font-size:11px;font-weight:600;color:#666;margin-bottom:4px;display:block">비밀번호 *</label><input id="af-reg-pw" type="password" style="width:100%;padding:10px 12px;border:2px solid #e8e8ec;border-radius:10px;font-size:14px;outline:none;box-sizing:border-box;transition:border-color .2s" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'"></div>
-          <div><label style="font-size:11px;font-weight:600;color:#666;margin-bottom:4px;display:block">비밀번호 확인 *</label><input id="af-reg-pw2" type="password" style="width:100%;padding:10px 12px;border:2px solid #e8e8ec;border-radius:10px;font-size:14px;outline:none;box-sizing:border-box;transition:border-color .2s" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'"></div>
-          <div><label style="font-size:11px;font-weight:600;color:#666;margin-bottom:4px;display:block">이름 *</label><input id="af-reg-name" type="text" style="width:100%;padding:10px 12px;border:2px solid #e8e8ec;border-radius:10px;font-size:14px;outline:none;box-sizing:border-box;transition:border-color .2s" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'"></div>
-          <div><label style="font-size:11px;font-weight:600;color:#666;margin-bottom:4px;display:block">이메일 * <span style="font-weight:400;color:#999">(아이디/비번 찾기)</span></label><input id="af-reg-email" type="email" style="width:100%;padding:10px 12px;border:2px solid #e8e8ec;border-radius:10px;font-size:14px;outline:none;box-sizing:border-box;transition:border-color .2s" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'"></div>
-          <div><label style="font-size:11px;font-weight:600;color:#666;margin-bottom:4px;display:block">연락처</label><input id="af-reg-phone" type="text" style="width:100%;padding:10px 12px;border:2px solid #e8e8ec;border-radius:10px;font-size:14px;outline:none;box-sizing:border-box;transition:border-color .2s" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'"></div>
-          <button onclick="doRegister()" style="margin-top:4px;padding:12px;background:linear-gradient(135deg,#7C3AED,#EC4899);color:#fff;border:none;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;transition:transform .15s,box-shadow .15s;box-shadow:0 4px 16px rgba(124,58,237,.3)" onmouseover="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(124,58,237,.4)'" onmouseout="this.style.transform='';this.style.boxShadow='0 4px 16px rgba(124,58,237,.3)'">가입 신청</button>
-          <p id="af-reg-err" style="color:#d32f2f;font-size:13px;margin:0;display:none;text-align:center;padding:4px 0"></p>
-          <div style="text-align:center;font-size:12px;color:#888">이미 계정이 있으신가요? <a href="#" onclick="switchAuthTab('login');return false" style="color:#7C3AED;text-decoration:none;font-weight:600">로그인</a></div>
-        </div>
-      </div>`,
-    findId: `
-      <div style="background:rgba(255,255,255,.95);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:20px;padding:32px;width:380px;box-shadow:0 8px 40px rgba(0,0,0,.3),0 0 0 1px rgba(255,255,255,.1)">
-        <div style="text-align:center;margin-bottom:20px">
-          <div style="width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,#7C3AED,#EC4899);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-size:22px;color:#fff;box-shadow:0 4px 16px rgba(124,58,237,.4)">?</div>
-          <h2 style="margin:0;font-size:18px;font-weight:700;color:#1a1a2e;letter-spacing:-.3px">아이디 찾기</h2>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <p style="font-size:13px;color:#888;margin:0;text-align:center">가입 시 등록한 이메일을 입력하세요.</p>
-          <input id="af-findid-email" type="email" placeholder="example@email.com" style="width:100%;padding:12px 14px;border:2px solid #e8e8ec;border-radius:12px;font-size:14px;outline:none;transition:border-color .2s;box-sizing:border-box" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'">
-          <button onclick="doFindId()" style="padding:12px;background:linear-gradient(135deg,#7C3AED,#EC4899);color:#fff;border:none;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;transition:transform .15s,box-shadow .15s;box-shadow:0 4px 16px rgba(124,58,237,.3)" onmouseover="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(124,58,237,.4)'" onmouseout="this.style.transform='';this.style.boxShadow='0 4px 16px rgba(124,58,237,.3)'">아이디 찾기</button>
-          <p id="af-findid-rs" style="font-size:13px;margin:0;display:none;text-align:center;padding:6px 10px;border-radius:8px"></p>
-          <div style="text-align:center;font-size:12px"><a href="#" onclick="switchAuthTab('login');return false" style="color:#7C3AED;text-decoration:none;font-weight:600">로그인으로 돌아가기</a></div>
-        </div>
-      </div>`,
-    findPw: `
-      <div style="background:rgba(255,255,255,.95);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:20px;padding:32px;width:380px;box-shadow:0 8px 40px rgba(0,0,0,.3),0 0 0 1px rgba(255,255,255,.1)">
-        <div style="text-align:center;margin-bottom:20px">
-          <div style="width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,#7C3AED,#EC4899);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-size:22px;color:#fff;box-shadow:0 4px 16px rgba(124,58,237,.4)">!</div>
-          <h2 style="margin:0;font-size:18px;font-weight:700;color:#1a1a2e;letter-spacing:-.3px">비밀번호 찾기</h2>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <p style="font-size:13px;color:#888;margin:0;text-align:center">가입 시 등록한 이름과 이메일을 입력하세요.</p>
-          <input id="af-findpw-name" type="text" placeholder="이름" style="width:100%;padding:12px 14px;border:2px solid #e8e8ec;border-radius:12px;font-size:14px;outline:none;transition:border-color .2s;box-sizing:border-box" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'">
-          <input id="af-findpw-email" type="email" placeholder="example@email.com" style="width:100%;padding:12px 14px;border:2px solid #e8e8ec;border-radius:12px;font-size:14px;outline:none;transition:border-color .2s;box-sizing:border-box" onfocus="this.style.borderColor='#7C3AED'" onblur="this.style.borderColor='#e8e8ec'">
-          <button onclick="doFindPw()" style="padding:12px;background:linear-gradient(135deg,#7C3AED,#EC4899);color:#fff;border:none;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;transition:transform .15s,box-shadow .15s;box-shadow:0 4px 16px rgba(124,58,237,.3)" onmouseover="this.style.transform='translateY(-1px)';this.style.boxShadow='0 6px 20px rgba(124,58,237,.4)'" onmouseout="this.style.transform='';this.style.boxShadow='0 4px 16px rgba(124,58,237,.3)'">확인</button>
-          <div id="af-findpw-rs" style="font-size:13px;margin:0;display:none;padding:10px;background:#f5f5f5;border-radius:8px;word-break:break-all;text-align:center"></div>
-          <div style="text-align:center;font-size:12px"><a href="#" onclick="switchAuthTab('login');return false" style="color:#7C3AED;text-decoration:none;font-weight:600">로그인으로 돌아가기</a></div>
-        </div>
-      </div>`,
-  }[tab]
-  if (!html) return
-  container.innerHTML = html
-  if (tab === 'register') {
-    // register form has no special handlers now
-  }
+  renderAuthTab(tab)
 }
-
-// --- Actions ---
 
 async function doLogin() {
   const id = document.getElementById('af-id').value.trim()
   const pw = document.getElementById('af-pw').value
   const err = document.getElementById('af-err')
-  if (!id || !pw) { err.textContent = '아이디와 비밀번호를 입력하세요.'; err.style.display = 'block'; return }
-  const r = await login(id, pw)
-  if (r.error) { err.textContent = r.error; err.style.display = 'block'; return }
+  const idInput = document.getElementById('af-id')
+  const pwInput = document.getElementById('af-pw')
+  const showErr = (msg) => { err.textContent = msg; err.style.display = 'block' }
+  err.style.display = 'none'
+  if (idInput) idInput.style.borderColor = ''
+  if (pwInput) pwInput.style.borderColor = ''
+  if (!id) { showErr('아이디를 입력하세요.'); if (idInput) { idInput.style.borderColor = '#d9827d'; idInput.focus() } return }
+  if (!pw) { showErr('비밀번호를 입력하세요.'); if (pwInput) { pwInput.style.borderColor = '#d9827d'; pwInput.focus() } return }
+
+  const btn = document.getElementById('af-login-btn')
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="auth-spinner"></span>로그인 중...' }
+
+  let r
+  try {
+    r = await login(id, pw)
+  } catch (e) {
+    showErr('로그인 처리 중 오류가 발생했습니다. 새로고침 후 다시 시도해주세요.')
+    if (btn) { btn.disabled = false; btn.textContent = '로그인' }
+    return
+  }
+  if (r.error) {
+    showErr(r.error)
+    if (pwInput) pwInput.style.borderColor = '#d9827d'
+    if (btn) { btn.disabled = false; btn.textContent = '로그인' }
+    return
+  }
   await Store.init()
   closeAuthModal(true)
   applyAuthUI()
@@ -395,7 +446,7 @@ async function doRegister() {
   err.style.color = '#137333'
   err.textContent = '가입 신청이 완료되었습니다. 관리자 승인 후 로그인 가능합니다.'
   err.style.display = 'block'
-  document.querySelector('#auth-page > div > div > button')?.remove()
+  document.querySelector('#auth-card .auth-primary')?.remove()
 }
 
 async function checkIdDup() {

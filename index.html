@@ -87,6 +87,7 @@
               <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:12px;height:12px;background:#c62828;border-radius:3px;display:inline-block"></span> 공실</span>
               <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:12px;height:12px;background:#e65100;border-radius:3px;display:inline-block"></span> 유지보수 중</span>
               <span style="display:inline-flex;align-items:center;gap:4px"><span style="width:12px;height:12px;background:#90caf9;border-radius:3px;display:inline-block"></span> 미검침</span>
+              <button type="button" id="floor3d-toggle" class="floor3d-toggle" onclick="toggleFloor3D()">3D 보기</button>
             </div>
             <div id="dash-floor-plan" style="padding:16px;font-size:13px;color:#888">데이터가 없습니다.</div>
           </div>
@@ -667,6 +668,8 @@
   <script src="https://unpkg.com/@supabase/supabase-js@2" defer></script>
   <script src="https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
   <script src="supabase.js" defer></script>
+  <script src="three.min.js" defer></script>
+  <script src="scene3d.js" defer></script>
   <script src="auth.js" defer></script>
   <script src="store.js" defer></script>
   <script src="app.js" defer></script>
