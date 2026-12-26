@@ -243,6 +243,10 @@ function showAuthModal(tab) {
     <div class="auth-hero-bottom">
       <div class="auth-hero-line"></div>
       <div class="auth-hero-caption">임대 · 검침 · 청구 · 유지보수<br>하나로 관리하는 건물 운영</div>
+      <div style="margin-top:14px;display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.16);font-size:11px;color:rgba(244,247,241,0.82);letter-spacing:0.04em">
+        <span style="width:6px;height:6px;border-radius:50%;background:#bfe08a;box-shadow:0 0 0 4px rgba(191,224,138,0.12);display:inline-block"></span>
+        3D 건물 뷰
+      </div>
       <div class="auth-hero-ver">관리자 시스템 ${esc(Store.version)}</div>
     </div>
   `

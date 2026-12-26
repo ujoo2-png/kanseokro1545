@@ -73,7 +73,7 @@ const Scene3D = (function () {
     return () => { running = false; cancelAnimationFrame(raf) }
   }
 
-  /* 로그인 히어로: 짙은 브랜드 패널 위 고대비 건물 입체 매스 */
+  /* 로그인 히어로: 원근 카메라 + 대형 건물 매스 (의도가 즉시 보이도록) */
   async function mountAuth(host) {
     if (!host || host.clientWidth <= 0) return null
     const THREE = await loadThree()
@@ -82,83 +82,187 @@ const Scene3D = (function () {
     try { renderer = makeRenderer(THREE, host) } catch (e) { return null }
 
     const scene = new THREE.Scene()
-    const camera = new THREE.OrthographicCamera(-8, 8, 6, -6, 0.1, 100)
-    camera.userData.frustum = 9.5
-    camera.position.set(11, 9.5, 13)
-    camera.lookAt(0, 2.2, 0)
+    scene.fog = new THREE.Fog(0x1c3819, 14, 28)
+
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80)
+    camera.position.set(10.5, 7.2, 12.5)
+    camera.lookAt(0, 2.6, 0)
 
     const root = new THREE.Group()
     scene.add(root)
 
-    const slabMat = new THREE.MeshStandardMaterial({ color: 0xe9eee4, roughness: 0.85 })
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x2d5427, roughness: 0.8 })
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0xb9cfb2, roughness: 0.45, metalness: 0.05 })
-    const litMat = new THREE.MeshStandardMaterial({ color: 0xf0dfa8, emissive: 0x6d5620, emissiveIntensity: 0.45, roughness: 0.5 })
-    const edgeMat = new THREE.LineBasicMaterial({ color: 0xf4f7f0, transparent: true, opacity: 0.22 })
+    const matSlab = new THREE.MeshStandardMaterial({ color: 0xf2f5ee, roughness: 0.72, metalness: 0.04 })
+    const matCore = new THREE.MeshStandardMaterial({ color: 0x2f5a2b, roughness: 0.78, metalness: 0.03 })
+    const matCoreDark = new THREE.MeshStandardMaterial({ color: 0x244722, roughness: 0.85 })
+    const matGlass = new THREE.MeshStandardMaterial({ color: 0xaecaab, roughness: 0.25, metalness: 0.1, transparent: true, opacity: 0.92 })
+    const matGlassDark = new THREE.MeshStandardMaterial({ color: 0x7ea07a, roughness: 0.3, metalness: 0.08, transparent: true, opacity: 0.9 })
+    const matLit = new THREE.MeshStandardMaterial({ color: 0xffefbf, emissive: 0xf2c85a, emissiveIntensity: 0.95, roughness: 0.35 })
+    const matAccent = new THREE.MeshStandardMaterial({ color: 0x9dc093, roughness: 0.5, metalness: 0.05 })
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0xf7faf4, transparent: true, opacity: 0.28 })
 
-    const floors = 5, cols = 3
-    const bw = 6.0, bd = 3.2, fh = 1.3
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.9, 0.32, bd + 0.9), new THREE.MeshStandardMaterial({ color: 0x355e31, roughness: 0.9 }))
-    plinth.position.set(0, -0.16, 0)
-    root.add(plinth)
+    const floors = 4
+    const cols = 3
+    const bw = 7.2
+    const bd = 4.0
+    const fh = 1.45
+    const totalH = floors * fh
 
+    // 기단/지면
+    const podium = new THREE.Mesh(new THREE.BoxGeometry(bw + 1.8, 0.38, bd + 1.8), matCoreDark)
+    podium.position.set(0, -0.19, 0)
+    podium.receiveShadow = false
+    root.add(podium)
+
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: 0x294d25, transparent: true, opacity: 0.35 }))
+    ground.rotation.x = -Math.PI / 2
+    ground.position.y = -0.39
+    root.add(ground)
+
+    // 후면 코어(건물 볼륨을 확실히)
+    const back = new THREE.Mesh(new THREE.BoxGeometry(bw - 0.2, totalH + 0.2, 0.22), matCore)
+    back.position.set(0, totalH / 2 - 0.1, -bd / 2 + 0.18)
+    root.add(back)
+
+    const litWindows = []
     for (let f = 0; f < floors; f++) {
       const y = f * fh
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.14, bd), slabMat)
+
+      // 바닥 슬래브
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.16, bd), matSlab)
       slab.position.set(0, y, 0)
       root.add(slab)
-      root.add(new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), edgeMat).translateY(y))
+      const slabEdge = new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), edgeMat)
+      slabEdge.position.copy(slab.position)
+      root.add(slabEdge)
+
+      // 측면 프레임
+      const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.18, fh - 0.08, bd), matCore)
+      sideL.position.set(-bw / 2 + 0.09, y + fh / 2, 0)
+      root.add(sideL)
+      const sideR = sideL.clone()
+      sideR.position.x = bw / 2 - 0.09
+      root.add(sideR)
+
+      // 앞면 창호/발코니 라인
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(bw - 0.3, 0.1, 0.18), matAccent)
+      beam.position.set(0, y + fh - 0.12, bd / 2 - 0.05)
+      root.add(beam)
 
       for (let c = 0; c < cols; c++) {
         const x = -bw / 2 + (c + 0.5) * (bw / cols)
-        const w = bw / cols - 0.24
-        const lit = (f === 1 && c === 1) || (f === 3 && c === 0) || (f === 4 && c === 2)
-        const front = new THREE.Mesh(new THREE.BoxGeometry(w, fh - 0.24, 0.08), lit ? litMat : glassMat)
-        front.position.set(x, y + fh / 2, bd / 2 - 0.06)
-        root.add(front)
+        const w = bw / cols - 0.34
+        const h = fh - 0.42
+        const isLit = (f === 0 && c === 0) || (f === 1 && c === 2) || (f === 2 && c === 1) || (f === 3 && c === 0)
+        const mat = isLit ? matLit : ((f + c) % 2 === 0 ? matGlass : matGlassDark)
+        const win = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.12), mat)
+        win.position.set(x, y + fh / 2 - 0.02, bd / 2 - 0.02)
+        root.add(win)
+
+        // 창틀
+        const frame = new THREE.LineSegments(new THREE.EdgesGeometry(win.geometry), new THREE.LineBasicMaterial({ color: 0xeaf2e6, transparent: true, opacity: 0.45 }))
+        frame.position.copy(win.position)
+        root.add(frame)
+
+        // 세로 mullion
+        const mull = new THREE.Mesh(new THREE.BoxGeometry(0.04, h, 0.14), matSlab)
+        mull.position.set(x, y + fh / 2 - 0.02, bd / 2 + 0.01)
+        root.add(mull)
+
+        if (isLit) litWindows.push({ mesh: win, base: 0.75 + (c * 0.07), phase: f * 0.9 + c * 0.4 })
       }
-      // 좌측 구조벽 + 우측 기둥으로 명확한 건물 실루엣 형성
-      const side = new THREE.Mesh(new THREE.BoxGeometry(0.12, fh - 0.1, bd), wallMat)
-      side.position.set(-bw / 2 + 0.06, y + fh / 2, 0)
-      root.add(side)
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.12, fh - 0.1, bd), wallMat)
-      pillar.position.set(bw / 2 - 0.06, y + fh / 2, 0)
-      root.add(pillar)
+
+      // 층 바닥 표시 핀(측면)
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.7), matSlab)
+      fin.position.set(bw / 2 + 0.08, y + 0.22, bd / 2 - 0.55)
+      root.add(fin)
     }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.22, 0.18, bd + 0.22), slabMat)
-    roof.position.set(0, floors * fh, 0)
+
+    // 옥상
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.5, 0.22, bd + 0.5), matSlab)
+    roof.position.set(0, totalH, 0)
     root.add(roof)
-    root.add(new THREE.LineSegments(new THREE.EdgesGeometry(roof.geometry), edgeMat).translateY(floors * fh))
+    const roofEdge = new THREE.LineSegments(new THREE.EdgesGeometry(roof.geometry), edgeMat)
+    roofEdge.position.copy(roof.position)
+    root.add(roofEdge)
 
-    const grid = new THREE.GridHelper(18, 18, 0x6f9b69, 0x3c6338)
-    grid.material.transparent = true
-    grid.material.opacity = 0.28
-    grid.position.y = -0.34
-    root.add(grid)
+    // 옥상 옥탑/사인 (건물 정체성 명확화)
+    const pent = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.7, 1.4), matCore)
+    pent.position.set(-1.6, totalH + 0.48, -0.6)
+    root.add(pent)
+    const signMat = (() => {
+      try {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 96
+        const ctx = c.getContext('2d')
+        ctx.fillStyle = '#f6f9f3'; ctx.fillRect(0, 0, 256, 96)
+        ctx.fillStyle = '#2d5427'; ctx.font = 'bold 52px Arial, sans-serif'
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('1545', 128, 52)
+        const tex = new THREE.CanvasTexture(c)
+        return new THREE.MeshStandardMaterial({ map: tex, emissive: 0xd8ead2, emissiveIntensity: 0.25, roughness: 0.5 })
+      } catch (e) {
+        return new THREE.MeshStandardMaterial({ color: 0xf4f8f1, emissive: 0xd8ead2, emissiveIntensity: 0.35, roughness: 0.5 })
+      }
+    })()
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.42, 0.08), signMat)
+    sign.position.set(-1.6, totalH + 0.5, 0.14)
+    root.add(sign)
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x355e31, 1.0))
-    const dir = new THREE.DirectionalLight(0xfff8e6, 0.85)
-    dir.position.set(9, 14, 10)
-    scene.add(dir)
-    const rim = new THREE.DirectionalLight(0x9dc093, 0.45)
-    rim.position.set(-10, 6, -8)
+    // 1층 출입구
+    const entrance = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 0.24), new THREE.MeshStandardMaterial({ color: 0xe8efe3, roughness: 0.45, metalness: 0.05 }))
+    entrance.position.set(1.8, 0.55, bd / 2 + 0.06)
+    root.add(entrance)
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 0.9), matSlab)
+    canopy.position.set(1.8, 1.16, bd / 2 + 0.36)
+    root.add(canopy)
+
+    // 주변 볼륨(도시 맥락, 작게)
+    const blockA = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 2.2), new THREE.MeshStandardMaterial({ color: 0x3a6135, roughness: 0.9, transparent: true, opacity: 0.45 }))
+    blockA.position.set(-6.2, 0.72, -2.5)
+    root.add(blockA)
+    const blockB = new THREE.Mesh(new THREE.BoxGeometry(1.8, 3.4, 1.8), new THREE.MeshStandardMaterial({ color: 0x446d3f, roughness: 0.9, transparent: true, opacity: 0.35 }))
+    blockB.position.set(6.6, 1.32, -1.8)
+    root.add(blockB)
+
+    // 조명
+    scene.add(new THREE.AmbientLight(0xffffff, 0.62))
+    scene.add(new THREE.HemisphereLight(0xf6fbf2, 0x294d25, 0.72))
+    const key = new THREE.DirectionalLight(0xfff6dd, 1.05)
+    key.position.set(8, 12, 10)
+    scene.add(key)
+    const fill = new THREE.DirectionalLight(0xbfd8b8, 0.55)
+    fill.position.set(-10, 7, 8)
+    scene.add(fill)
+    const rim = new THREE.PointLight(0xf6d98a, 0.7, 40)
+    rim.position.set(-4, 5, 6)
     scene.add(rim)
 
-    root.position.set(0.5, -1.6, 0)
-    root.scale.setScalar(1.0)
-    resizeToHost(renderer, camera, host)
+    root.position.set(0.4, -2.3, 0)
+    root.rotation.y = -0.58
 
-    let targetY = 0, curY = 0
-    const onMove = (e) => {
-      targetY = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 0.22
+    function resize() {
+      const w = Math.max(host.clientWidth, 1)
+      const h = Math.max(host.clientHeight, 1)
+      renderer.setSize(w, h, false)
+      camera.aspect = w / h
+      camera.updateProjectionMatrix()
     }
+    resize()
+
+    let target = 0, current = 0
+    const onMove = (e) => { target = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 0.55 }
     window.addEventListener('pointermove', onMove, { passive: true })
-    const onResize = () => resizeToHost(renderer, camera, host)
+    const onResize = () => resize()
     window.addEventListener('resize', onResize)
 
     const stop = frameLoop(renderer, scene, camera, (t) => {
-      curY += (targetY - curY) * 0.05
-      root.rotation.y = -0.55 + curY + Math.sin(t * 0.00022) * 0.08
+      current += (target - current) * 0.035
+      const auto = Math.sin(t * 0.00035) * 0.18
+      root.rotation.y = -0.58 + current + auto
+      root.position.y = -2.3 + Math.sin(t * 0.0005) * 0.04
+      // 점등 창 은은한 펄스
+      for (let i = 0; i < litWindows.length; i++) {
+        const w = litWindows[i]
+        w.mesh.material.emissiveIntensity = w.base + Math.sin(t * 0.0012 + w.phase) * 0.18
+      }
     })
 
     return {
