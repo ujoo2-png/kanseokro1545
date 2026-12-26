@@ -73,84 +73,92 @@ const Scene3D = (function () {
     return () => { running = false; cancelAnimationFrame(raf) }
   }
 
-  /* 로그인 배경: 절제된 건물 매스 모델 + 얇은 그리드 */
+  /* 로그인 히어로: 짙은 브랜드 패널 위 고대비 건물 입체 매스 */
   async function mountAuth(host) {
-    if (!host) return null
+    if (!host || host.clientWidth <= 0) return null
     const THREE = await loadThree()
-    if (!THREE || !host.isConnected) return null
+    if (!THREE || !host.isConnected || host.clientWidth <= 0) return null
     let renderer
     try { renderer = makeRenderer(THREE, host) } catch (e) { return null }
 
     const scene = new THREE.Scene()
-    const camera = new THREE.OrthographicCamera(-10, 10, 6, -6, 0.1, 100)
-    camera.userData.frustum = 11
-    camera.position.set(12, 10, 14)
-    camera.lookAt(0, 2, 0)
+    const camera = new THREE.OrthographicCamera(-8, 8, 6, -6, 0.1, 100)
+    camera.userData.frustum = 9.5
+    camera.position.set(11, 9.5, 13)
+    camera.lookAt(0, 2.2, 0)
 
     const root = new THREE.Group()
     scene.add(root)
 
-    const slabMat = new THREE.MeshStandardMaterial({ color: 0xf3f1ea, roughness: 0.9, metalness: 0 })
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xdbe3d7, roughness: 0.85, metalness: 0 })
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x87a282, roughness: 0.5, metalness: 0.05, transparent: true, opacity: 0.72 })
-    const edgeMat = new THREE.LineBasicMaterial({ color: 0x2d5427, transparent: true, opacity: 0.34 })
+    const slabMat = new THREE.MeshStandardMaterial({ color: 0xe9eee4, roughness: 0.85 })
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x2d5427, roughness: 0.8 })
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xb9cfb2, roughness: 0.45, metalness: 0.05 })
+    const litMat = new THREE.MeshStandardMaterial({ color: 0xf0dfa8, emissive: 0x6d5620, emissiveIntensity: 0.45, roughness: 0.5 })
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0xf4f7f0, transparent: true, opacity: 0.22 })
 
-    const floors = 4
-    const cols = 4
-    const bw = 7.2, bd = 3.4, fh = 1.45
+    const floors = 5, cols = 3
+    const bw = 6.0, bd = 3.2, fh = 1.3
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.9, 0.32, bd + 0.9), new THREE.MeshStandardMaterial({ color: 0x355e31, roughness: 0.9 }))
+    plinth.position.set(0, -0.16, 0)
+    root.add(plinth)
+
     for (let f = 0; f < floors; f++) {
       const y = f * fh
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.12, bd), slabMat)
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.14, bd), slabMat)
       slab.position.set(0, y, 0)
       root.add(slab)
-      root.add(new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), edgeMat).translateX(0).translateY(y))
+      root.add(new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), edgeMat).translateY(y))
 
       for (let c = 0; c < cols; c++) {
         const x = -bw / 2 + (c + 0.5) * (bw / cols)
-        const w = bw / cols - 0.22
-        // 전면 유리/벽체
-        const front = new THREE.Mesh(new THREE.BoxGeometry(w, fh - 0.24, 0.08), f === 0 && c === 1 ? wallMat : glassMat)
+        const w = bw / cols - 0.24
+        const lit = (f === 1 && c === 1) || (f === 3 && c === 0) || (f === 4 && c === 2)
+        const front = new THREE.Mesh(new THREE.BoxGeometry(w, fh - 0.24, 0.08), lit ? litMat : glassMat)
         front.position.set(x, y + fh / 2, bd / 2 - 0.06)
         root.add(front)
-        root.add(new THREE.LineSegments(new THREE.EdgesGeometry(front.geometry), edgeMat).translateX(x).translateY(y + fh / 2).translateZ(bd / 2 - 0.06))
-        // 측면 벽체
-        const side = new THREE.Mesh(new THREE.BoxGeometry(0.08, fh - 0.24, bd - 0.25), wallMat)
-        side.position.set(-bw / 2 + 0.05, y + fh / 2, 0)
-        root.add(side)
       }
+      // 좌측 구조벽 + 우측 기둥으로 명확한 건물 실루엣 형성
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.12, fh - 0.1, bd), wallMat)
+      side.position.set(-bw / 2 + 0.06, y + fh / 2, 0)
+      root.add(side)
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.12, fh - 0.1, bd), wallMat)
+      pillar.position.set(bw / 2 - 0.06, y + fh / 2, 0)
+      root.add(pillar)
     }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.16, 0.16, bd + 0.16), slabMat)
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.22, 0.18, bd + 0.22), slabMat)
     roof.position.set(0, floors * fh, 0)
     root.add(roof)
     root.add(new THREE.LineSegments(new THREE.EdgesGeometry(roof.geometry), edgeMat).translateY(floors * fh))
 
-    // 바닥 그리드
-    const grid = new THREE.GridHelper(20, 20, 0x9fb09b, 0xdbe2d8)
+    const grid = new THREE.GridHelper(18, 18, 0x6f9b69, 0x3c6338)
     grid.material.transparent = true
-    grid.material.opacity = 0.35
-    grid.position.y = -0.08
+    grid.material.opacity = 0.28
+    grid.position.y = -0.34
     root.add(grid)
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xdfe8db, 1.15))
-    const dir = new THREE.DirectionalLight(0xffffff, 0.55)
-    dir.position.set(8, 14, 10)
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x355e31, 1.0))
+    const dir = new THREE.DirectionalLight(0xfff8e6, 0.85)
+    dir.position.set(9, 14, 10)
     scene.add(dir)
+    const rim = new THREE.DirectionalLight(0x9dc093, 0.45)
+    rim.position.set(-10, 6, -8)
+    scene.add(rim)
 
-    root.position.set(3.2, -2.6, 0)
-    root.scale.setScalar(0.95)
+    root.position.set(0.5, -1.6, 0)
+    root.scale.setScalar(1.0)
     resizeToHost(renderer, camera, host)
 
     let targetY = 0, curY = 0
     const onMove = (e) => {
-      targetY = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 0.28
+      targetY = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 0.22
     }
     window.addEventListener('pointermove', onMove, { passive: true })
     const onResize = () => resizeToHost(renderer, camera, host)
     window.addEventListener('resize', onResize)
 
     const stop = frameLoop(renderer, scene, camera, (t) => {
-      curY += (targetY - curY) * 0.04
-      root.rotation.y = -0.62 + curY + Math.sin(t * 0.00025) * 0.05
+      curY += (targetY - curY) * 0.05
+      root.rotation.y = -0.55 + curY + Math.sin(t * 0.00022) * 0.08
     })
 
     return {

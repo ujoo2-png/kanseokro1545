@@ -3,7 +3,7 @@
  * 간석로1545 관리자 시스템 v1.17.2
  * IndexedDB에 캐싱 + Supabase에 실시간 동기화
  */
-const APP_VERSION = 'v1.35.0'
+const APP_VERSION = 'v1.36.0'
 
 const IDB_DB_NAME = 'kanseokro1545_db'
 const IDB_STORE_NAME = 'app_data'
@@ -47,7 +47,7 @@ const Store = {
       return rest
     }
     const snap = {}
-    for (const t of tables) snap[t] = (this._data[t] || []).map(plain)
+    for (const t of tables) snap[t] = (this._data[t] || []).map(item => ({ id: item.id, json: JSON.stringify(plain(item)) }))
     this._lastSnapshot = snap
   },
 
@@ -69,7 +69,7 @@ const Store = {
   _stampUpdatedAt() {
     const prev = this._lastSnapshot || {}
     const now = new Date().toISOString()
-    const pending = this._pendingSync || (this._pendingSync = {})
+    const pending = this._pendingSync || {}
     const tables = ['buildings','units','contracts','meters','bills','payments','users','notices','prepaids','depositDeductions','inquiries','maintenanceCategories','maintenanceRecords','notifications','documents']
     const plain = obj => {
       if (!obj || typeof obj !== 'object') return obj
@@ -77,11 +77,12 @@ const Store = {
       return rest
     }
     for (const t of tables) {
-      const prevArr = prev[t] || []
+      const prevMap = new Map()
+      for (const row of (prev[t] || [])) prevMap.set(row.id, row.json)
       for (const item of (this._data[t] || [])) {
         if (!item || typeof item !== 'object') continue
-        const before = prevArr.find(x => x && x.id === item.id)
-        if (!before || JSON.stringify(plain(item)) !== JSON.stringify(plain(before))) {
+        const json = JSON.stringify(plain(item))
+        if (prevMap.get(item.id) !== json) {
           item.updatedAt = now
           if (!pending[t]) pending[t] = []
           if (!pending[t].includes(item.id)) pending[t].push(item.id)
@@ -89,7 +90,7 @@ const Store = {
       }
     }
     const snap = {}
-    for (const t of tables) snap[t] = (this._data[t] || []).map(plain)
+    for (const t of tables) snap[t] = (this._data[t] || []).map(item => ({ id: item.id, json: JSON.stringify(plain(item)) }))
     this._lastSnapshot = snap
   },
 
@@ -275,14 +276,12 @@ const Store = {
   },
 
   async init() {
-    const local = await this._readLocalData()
-    if (local && Array.isArray(local.users)) local.users = [] // 보안: 사용자 캐시 제거
-    try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
+    // 로컬 캐시 읽기와 tombstone 조회를 병렬로 수행
+    const [local] = await Promise.all([this._readLocalData(), this._loadTombstones()])
     if (local && Array.isArray(local.users)) local.users = [] // 보안: 사용자 캐시 제거
     try { localStorage.removeItem('kanseokro1545_users') } catch (e) {}
     this._data = this._resetData()
     this._pendingSync = {}
-    await this._loadTombstones()
     await this._loadFromSupabase(local)
     this._ensureArrays()
     this._dedupeById()
@@ -382,7 +381,8 @@ const Store = {
         return aa - bb || Number(a.id) - Number(b.id)
       })
       const primary = { ...group[0] }
-      this._queueSync('users', primary.id)
+      // 중복이 없으면 매 로그인마다 users 테이블을 불필요하게 upsert하지 않는다.
+      if (group.length > 1) this._queueSync('users', primary.id)
       for (const dup of group.slice(1)) {
         for (const [k, v] of Object.entries(dup)) {
           if (primary[k] === undefined || primary[k] === null || primary[k] === '') primary[k] = v
@@ -465,15 +465,17 @@ const Store = {
     // 보안: 다른 사용자 목록/비밀번호 해시/개인정보를 로컬 캐시에 남기지 않는다.
     const cacheData = { ...this._data, users: [] }
     try { localStorage.removeItem('kanseokro1545_users') } catch(e) {}
-    // IndexedDB에 비동기로 저장 (백그라운드)
+    // IndexedDB에 비동기로 저장 (백그라운드). 실패 시에만 localStorage 폴백.
     this._idbSet(this._key, cacheData).catch(e => {
       console.warn('IndexedDB save failed:', e)
+      try { localStorage.setItem(this._key, JSON.stringify(cacheData)) } catch (le) {}
     })
-    // 동기적 localStorage 폴백 유지 (하위 호환성 + 즉시 로드용)
-    try {
-      localStorage.setItem(this._key, JSON.stringify(cacheData))
-    } catch (le) {
-      // localStorage 실패는 무시 (IndexedDB가 주 저장소)
+    // 초기 화면 블로킹을 막기 위해 localStorage 폴백 쓰기는 유휴 시점으로 지연
+    if (typeof setTimeout === 'function') {
+      clearTimeout(this._lsTimer)
+      this._lsTimer = setTimeout(() => {
+        try { localStorage.setItem(this._key, JSON.stringify(cacheData)) } catch (le) {}
+      }, 1500)
     }
     this._sbSaveAll()
   },

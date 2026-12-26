@@ -145,6 +145,9 @@ module.exports = async function handler(req, res) {
       return json(res, 403, { error: `아이디 또는 비밀번호가 일치하지 않습니다. (로그인 실패 ${failsAfter.length}/${MAX_FAILS}회)`, failCount: failsAfter.length, maxFails: MAX_FAILS });
     }
 
+    // 신규 IP/기기 판별은 Auth 검증과 병렬로 미리 시작해 대기 시간을 숨긴다.
+    const knownPromise = hasSeenIpOrUa(serviceKey, username, ip, ua).catch(() => true);
+
     // 3) Supabase Auth 검증
     const authRes = await fetch(process.env.SUPABASE_URL.replace(/\/$/, '') + '/auth/v1/token?grant_type=password', {
       method: 'POST',
@@ -168,22 +171,22 @@ module.exports = async function handler(req, res) {
       return json(res, 401, { error: `아이디 또는 비밀번호가 일치하지 않습니다. (로그인 실패 ${failsAfter.length}/${MAX_FAILS}회)`, failCount: failsAfter.length, maxFails: MAX_FAILS });
     }
 
-    // 4) 성공: 신규 IP/기기 여부 확인 후 로그/알림
-    const known = await hasSeenIpOrUa(serviceKey, username, ip, ua).catch(() => true);
+    // 4) 성공: 로그 기록과 알림을 병렬로 처리해 응답 지연 최소화
+    const known = await knownPromise;
     const reason = known ? 'supabase_auth' : 'new_ip_or_device';
-    await writeLog(serviceKey, { username, user_id: appUser.id, email: appUser.email, result: 'success', reason, ip: ip || null, country: country || null, user_agent: ua || null });
-
     const role = String(appUser.role || '');
+    const tasks = [writeLog(serviceKey, { username, user_id: appUser.id, email: appUser.email, result: 'success', reason, ip: ip || null, country: country || null, user_agent: ua || null })];
     if (role === 'admin' || role === 'manager') {
-      await sendAlert(`[관리자 로그인 성공] 역할=${role} 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} UA=${ua.slice(0,120)}`);
+      tasks.push(sendAlert(`[관리자 로그인 성공] 역할=${role} 아이디=${username} IP=${ip||'-'} 국가=${country||'-'} UA=${ua.slice(0,120)}`));
     } else if (!known) {
-      await sendAlert(`[신규 IP/기기 로그인] 아이디=${username} 역할=${role||'-'} IP=${ip||'-'} 국가=${country||'-'} UA=${ua.slice(0,120)}`);
+      tasks.push(sendAlert(`[신규 IP/기기 로그인] 아이디=${username} 역할=${role||'-'} IP=${ip||'-'} 국가=${country||'-'} UA=${ua.slice(0,120)}`));
     } else {
       const upperCountry = String(country||'').toUpperCase();
       if (upperCountry && upperCountry !== 'KR') {
-        await sendAlert(`[해외 로그인 성공] 아이디=${username} 역할=${role||'-'} IP=${ip||'-'} 국가=${upperCountry} UA=${ua.slice(0,120)}`);
+        tasks.push(sendAlert(`[해외 로그인 성공] 아이디=${username} 역할=${role||'-'} IP=${ip||'-'} 국가=${upperCountry} UA=${ua.slice(0,120)}`));
       }
     }
+    await Promise.all(tasks);
 
     // 5) 안전한 프로필 + 세션 반환 (password_hash 제외)
     const safeUser = {

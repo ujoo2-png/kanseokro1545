@@ -227,26 +227,39 @@ function showAuthModal(tab) {
   closeAuthModal()
   const page = document.createElement('div')
   page.id = 'auth-page'
-  page.style.cssText = `
-    position: fixed; inset: 0; z-index: 9999;
-    background: #f6f7f5;
-    display: flex; align-items: center; justify-content: center;
-    overflow: auto;
-    padding: 24px;
-  `
+
+  const hero = document.createElement('div')
+  hero.className = 'auth-hero'
   const scene = document.createElement('div')
   scene.id = 'auth-scene'
-  page.appendChild(scene)
+  hero.innerHTML = `
+    <div class="auth-hero-top">
+      <div class="auth-hero-mark">간</div>
+      <div>
+        <div class="auth-hero-name">간석로1545</div>
+        <div class="auth-hero-sub">BUILDING MANAGEMENT SYSTEM</div>
+      </div>
+    </div>
+    <div class="auth-hero-bottom">
+      <div class="auth-hero-line"></div>
+      <div class="auth-hero-caption">임대 · 검침 · 청구 · 유지보수<br>하나로 관리하는 건물 운영</div>
+      <div class="auth-hero-ver">관리자 시스템 ${esc(Store.version)}</div>
+    </div>
+  `
+  hero.insertBefore(scene, hero.firstChild)
 
+  const panel = document.createElement('div')
+  panel.className = 'auth-panel'
   const card = document.createElement('div')
   card.id = 'auth-card'
   card.className = 'auth-card'
-  card.style.cssText = 'position:relative;z-index:1;width:440px;max-width:100%;'
+  panel.appendChild(card)
 
-  page.appendChild(card)
+  page.appendChild(hero)
+  page.appendChild(panel)
   document.body.appendChild(page)
   renderAuthTab(tab)
-  if (typeof Scene3D !== 'undefined' && Scene3D.mountAuth) {
+  if (scene.clientWidth > 0 && typeof Scene3D !== 'undefined' && Scene3D.mountAuth) {
     Scene3D.mountAuth(scene).then(inst => {
       if (document.getElementById('auth-page') !== page) { if (inst) inst.dispose(); return }
       _authScene = inst
@@ -259,10 +272,9 @@ function renderAuthTab(tab) {
   if (!card) return
   const html = {
     login: `
-      <div style="text-align:center;margin-bottom:28px">
-        <div class="auth-brand-mark">간</div>
-        <h1 class="auth-title">간석로1545</h1>
-        <p class="auth-subtitle">관리자 시스템 ${esc(Store.version)}</p>
+      <div style="margin-bottom:26px">
+        <h1 class="auth-title" style="font-size:22px">관리자 로그인</h1>
+        <p class="auth-subtitle">업무용 계정으로 로그인하세요.</p>
       </div>
       <div style="display:flex;flex-direction:column;gap:16px">
         <div>
@@ -287,7 +299,6 @@ function renderAuthTab(tab) {
       </div>`,
     register: `
       <div style="text-align:center;margin-bottom:24px">
-        <div class="auth-brand-mark" style="width:44px;height:44px;font-size:18px;margin-bottom:14px">간</div>
         <h1 class="auth-title" style="font-size:22px">회원가입</h1>
         <p class="auth-subtitle">가입 후 관리자 승인이 필요합니다.</p>
       </div>
@@ -328,7 +339,6 @@ function renderAuthTab(tab) {
       </div>`,
     findId: `
       <div style="text-align:center;margin-bottom:24px">
-        <div class="auth-brand-mark" style="width:44px;height:44px;font-size:18px;margin-bottom:14px">?</div>
         <h1 class="auth-title" style="font-size:22px">아이디 찾기</h1>
         <p class="auth-subtitle">가입 시 등록한 이메일을 입력하세요.</p>
       </div>
@@ -343,7 +353,6 @@ function renderAuthTab(tab) {
       </div>`,
     findpw: `
       <div style="text-align:center;margin-bottom:24px">
-        <div class="auth-brand-mark" style="width:44px;height:44px;font-size:18px;margin-bottom:14px">!</div>
         <h1 class="auth-title" style="font-size:22px">비밀번호 찾기</h1>
         <p class="auth-subtitle">가입 시 등록한 이름과 이메일을 입력하세요.</p>
       </div>
@@ -411,12 +420,15 @@ async function doLogin() {
     if (btn) { btn.disabled = false; btn.textContent = '로그인' }
     return
   }
-  await Store.init()
+  // 인증 성공 즉시 앱 셸을 표시하고, 데이터 로드는 백그라운드로 진행
   closeAuthModal(true)
   applyAuthUI()
+  if (typeof showAppLoading === 'function') showAppLoading()
+  try { await Store.init() } catch (e) { console.warn('Store init failed:', e) }
   restorePageState()
   renderAll()
   updateStats()
+  if (typeof hideAppLoading === 'function') hideAppLoading()
   if (typeof initKeepAlive === 'function') initKeepAlive()
   if (r.authSyncWarning) {
     setTimeout(() => alert(r.authSyncWarning), 200)

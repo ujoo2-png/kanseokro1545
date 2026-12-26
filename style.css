@@ -219,14 +219,45 @@ tbody tr.row-pending:hover { background: #fbebeb; }
 .page { display: none; }
 .page.active { display: block; }
 
-/* Login page */
-#auth-page .auth-card {
-  background: #ffffff; border-radius: 24px; padding: 36px 32px 28px;
-  box-shadow: 0 0 0 1px rgba(31,42,29,0.05), 0 1px 2px rgba(31,42,29,0.04), 0 20px 48px -16px rgba(31,42,29,0.18);
+/* Login page — 3D 분할 히어로 */
+#auth-page {
+  position: fixed; inset: 0; z-index: 9999;
+  background: var(--bg);
+  display: flex;
+  overflow: auto;
 }
-#auth-page .auth-brand-mark {
-  width: 48px; height: 48px; border-radius: 14px; background: var(--brand-tint); color: var(--brand);
-  display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; font-size: 20px; font-weight: 700;
+.auth-hero {
+  position: relative; flex: 0 0 44%; min-width: 0;
+  background: #1e3b1b; color: #eef3ec;
+  display: flex; flex-direction: column; justify-content: space-between;
+  padding: 40px 44px; overflow: hidden;
+}
+.auth-hero-top { position: relative; z-index: 1; display: flex; align-items: center; gap: 14px; }
+.auth-hero-mark {
+  width: 44px; height: 44px; border-radius: 12px;
+  background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.18);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 20px; font-weight: 700; color: #fff;
+}
+.auth-hero-name { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: #fff; }
+.auth-hero-sub { font-size: 10px; letter-spacing: 0.14em; color: rgba(238,243,236,0.55); margin-top: 3px; }
+.auth-hero-bottom { position: relative; z-index: 1; }
+.auth-hero-line { width: 36px; height: 2px; background: #9dc093; margin-bottom: 18px; }
+.auth-hero-caption { font-size: 20px; font-weight: 600; line-height: 1.5; letter-spacing: -0.02em; color: #f4f7f1; }
+.auth-hero-ver { font-size: 12px; color: rgba(238,243,236,0.55); margin-top: 16px; }
+#auth-scene { position: absolute; inset: 0; pointer-events: none; }
+#auth-scene canvas { display: block; width: 100%; height: 100%; }
+
+.auth-panel {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; justify-content: center;
+  padding: 32px;
+}
+#auth-page .auth-card {
+  background: #ffffff; border: 1px solid var(--line); border-radius: 16px;
+  padding: 40px 36px 32px; width: 400px; max-width: 100%;
+  box-shadow: 0 1px 2px rgba(31,42,29,0.04), 0 16px 40px -20px rgba(31,42,29,0.14);
+  max-height: 92vh; overflow-y: auto;
 }
 #auth-page .auth-title { font-size: 24px; color: var(--ink); margin: 0; font-weight: 700; letter-spacing: -0.03em; line-height: 1.2; }
 #auth-page .auth-subtitle { font-size: 13px; color: var(--ink-muted); margin: 8px 0 0; line-height: 1.6; }
@@ -257,10 +288,11 @@ tbody tr.row-pending:hover { background: #fbebeb; }
 #auth-page .auth-meta { text-align: center; margin-top: 20px; font-size: 12px; color: #8a9486; line-height: 1.7; }
 #auth-page .auth-divider { height: 1px; background: var(--line-soft); margin: 20px 0; }
 
-/* Three.js 배경 (로그인) */
-#auth-scene { position: absolute; inset: 0; pointer-events: none; opacity: 0.92; }
-#auth-scene canvas { display: block; width: 100%; height: 100%; }
-@media (max-width: 720px) { #auth-scene { opacity: 0.35; } }
+@media (max-width: 900px) {
+  .auth-hero { display: none; }
+  .auth-panel { padding: 20px; }
+  #auth-page .auth-card { padding: 32px 24px 26px; }
+}
 
 /* 3D 층별 현황 */
 .floor3d-host { position: relative; height: 340px; border-radius: 12px; background: linear-gradient(180deg, #fbfcfa 0%, #f2f5f0 100%); overflow: hidden; }
@@ -270,6 +302,18 @@ tbody tr.row-pending:hover { background: #fbebeb; }
   background: #fff; color: #4f5950; font-size: 12px; cursor: pointer; min-height: 28px;
 }
 .floor3d-toggle:hover { background: #f3f4f2; color: var(--ink); }
+
+#app-loading {
+  position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 120;
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 999px;
+  background: #fff; color: var(--brand); font-size: 12px; font-weight: 500;
+  box-shadow: var(--shadow-float);
+}
+.app-loading-spin {
+  width: 12px; height: 12px; border: 2px solid rgba(45,84,39,0.2);
+  border-top-color: var(--brand); border-radius: 50%; animation: spin 0.7s linear infinite;
+}
 
 @keyframes spin { to { transform: rotate(360deg); } }
 .auth-spinner {

@@ -197,8 +197,9 @@ async function init() {
     showAuthModal('login')
     return
   }
-  // 로그인 세션이 확인된 뒤 단 한 번만 데이터 로드
-  await Store.init()
+  // 로그인 세션이 확인된 뒤 단 한 번만 데이터 로드 (셸을 먼저 보여 체감 대기 제거)
+  showAppLoading()
+  try { await Store.init() } catch (e) { console.warn('Store init failed:', e) }
   Store.expireOldContracts()
   restorePageState()
   const activePage = document.querySelector('#nav a.active')
@@ -209,6 +210,7 @@ async function init() {
   }
   renderAll()
   updateStats()
+  hideAppLoading()
   initKeepAlive()
   setTimeout(() => showLoginAlerts(), 350)
 }
@@ -347,6 +349,27 @@ function closeProfileModal() {
   if (m) m.remove()
 }
 
+/** 관리자 권한으로 Supabase Auth 비밀번호를 서버(service role) 경유로 동기화 */
+async function adminResetAuthPassword(user, newPassword) {
+  const sb = getSupabase()
+  if (!sb || !user || !user.username) return { ok: false, error: 'Supabase 연결이 필요합니다.' }
+  try {
+    const { data: sessionData } = await sb.auth.getSession()
+    const token = sessionData?.session?.access_token
+    if (!token) return { ok: false, error: '로그인 세션이 없습니다.' }
+    const res = await fetch('/api/admin-reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ action: 'admin_reset', username: user.username, newPassword: String(newPassword) }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok || !body.ok) return { ok: false, error: body.error || 'Auth 비밀번호 동기화 실패' }
+    return { ok: true, authId: body.authId || null }
+  } catch (e) {
+    return { ok: false, error: e.message || 'Auth 비밀번호 동기화 오류' }
+  }
+}
+
 function saveMyProfile() {
   const name = document.getElementById('prof-name').value.trim()
   const email = document.getElementById('prof-email').value.trim()
@@ -430,6 +453,24 @@ function switchBuildingTab(tabId) {
   document.querySelectorAll('#page-building .tab-content').forEach(c => c.classList.remove('active'))
   document.querySelector(`#page-building .tab[data-tab="${tabId}"]`).classList.add('active')
   document.getElementById(tabId).classList.add('active')
+}
+
+/* 로딩 인디케이터 — 데이터 로드 중에도 앱 셸을 즉시 표시 */
+function showAppLoading() {
+  let bar = document.getElementById('app-loading')
+  if (!bar) {
+    bar = document.createElement('div')
+    bar.id = 'app-loading'
+    bar.innerHTML = '<span class="app-loading-spin"></span>데이터를 불러오는 중...'
+    const main = document.getElementById('main')
+    if (main) main.appendChild(bar)
+  }
+  bar.style.display = 'flex'
+}
+
+function hideAppLoading() {
+  const bar = document.getElementById('app-loading')
+  if (bar) bar.remove()
 }
 
 /* Render — 모든 페이지 다시 그림 (검색필터 유지) */
@@ -2532,32 +2573,44 @@ async function saveModal() {
           })
           if (error) return alert('Supabase 사용자 생성 실패: ' + error.message)
         } else {
-          Store.addUser({ username, passwordHash: await hashPw(pw), name, email, phone, role, unitId, status: 'active' })
+          // 보안: 로컬 비밀번호 해시는 저장하지 않는다 (Supabase Auth 단일 인증)
+          Store.addUser({ username, name, email, phone, role, unitId, status: 'active' })
         }
       } else {
         const target = Store.getUsers().find(u => u.id === state.editingId)
         const data = { name, email, phone, role, unitId }
         if (pw) {
-          let authDone = false
-          // Supabase Auth 세션이 있고 RPC가 배포된 경우에만 Auth 비밀번호를 바꾼다.
-          // 세션이 없거나 v14 미적용이면 관리자라도 로컬 PBKDF2 해시로 변경을 완료한다.
+          if (pw.length < 4) return alert('비밀번호는 4자리 이상 입력하세요.')
+          const btn = document.getElementById('modal-save')
+          if (btn) { btn.disabled = true; btn.textContent = '저장 중...' }
+          let authOk = false, authErr = ''
+          // 1차: Supabase SECURITY DEFINER RPC (migration_v14 적용 시 가장 빠름)
           if (sb && target?.authId) {
             try {
               const { data: sessionData } = await sb.auth.getSession()
               if (sessionData?.session) {
                 const { error } = await sb.rpc('app_set_password', { p_auth_id: target.authId, p_password: pw })
-                if (!error) authDone = true
-                else if (!/Could not find the function|PGRST202|permission denied|not found/i.test(String(error.message || ''))) {
-                  return alert('Supabase 비밀번호 변경 실패: ' + error.message)
-                }
+                if (!error) authOk = true
+                else authErr = error.message
               }
-            } catch (e) { /* RPC 미배포/세션 없음 → 로컬 해시 폴백 */ }
+            } catch (e) { authErr = e.message || String(e) }
           }
-          // Auth 변경 성공 여부와 무관하게 앱 폴백 해시를 항상 유지한다.
-          // Auth 비밀번호가 나중에 어긋나도 이 계정으로 로그인할 수 있어야 한다.
-          data.passwordHash = await hashPw(pw)
+          // 2차: 서버(service role) 경유 — RPC 미배포/세션 불일치 시에도 새 기기 로그인 보장
+          if (!authOk) {
+            const r = await adminResetAuthPassword(target || { username }, pw)
+            authOk = !!(r && r.ok)
+            if (!authOk) authErr = (r && r.error) || authErr || 'Auth 비밀번호 동기화 실패'
+          }
+          if (btn) { btn.disabled = false; btn.textContent = '저장' }
+          if (!authOk) {
+            alert('비밀번호 변경에 실패했습니다: ' + authErr + '\nVercel SUPABASE_SERVICE_ROLE_KEY 및 migration_v14.sql 적용 여부를 확인하세요.')
+            return
+          }
+          // 보안: 평문/해시는 로컬에 저장하지 않는다 (Supabase Auth 단일 인증)
           data.password = null
+          data.passwordHash = null
           data.mustChangePassword = false
+          data.lastPasswordChange = new Date().toISOString()
         }
         Store.updateUser(state.editingId, data)
       }
